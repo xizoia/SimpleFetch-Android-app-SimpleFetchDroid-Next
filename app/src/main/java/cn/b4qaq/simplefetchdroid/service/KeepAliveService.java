@@ -21,6 +21,7 @@ import cn.b4qaq.simplefetchdroid.R;
 import cn.b4qaq.simplefetchdroid.device.DeviceSession;
 import cn.b4qaq.simplefetchdroid.sf.SfBridge;
 import cn.b4qaq.simplefetchdroid.ui.MainActivity;
+import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager;
 
 /**
  * 连接保活前台服务：设备认证成功后启动。
@@ -47,9 +48,9 @@ public class KeepAliveService extends Service {
     private final Runnable selfCheck = new Runnable() {
         @Override
         public void run() {
-            // 多设备：只要还有一台在线就继续保活
+            // 多设备：只要还有一台在线就继续保活（SF Next Compose 会话 + 主线静态会话）
             java.util.List<MainActivity.DeviceEntry> entries = MainActivity.getConnectedEntries();
-            if (entries.isEmpty()) {
+            if (entries.isEmpty() && !NextLinkManager.hasOnlineForServices()) {
                 Log.i(TAG, "所有会话已结束，停止保活服务");
                 stopSelf();
                 return;
@@ -122,8 +123,10 @@ public class KeepAliveService extends Service {
     }
 
     private Notification buildNotification(String title, String text) {
-        Intent open = new Intent(this, MainActivity.class)
-                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // SF Next 下 launcher 为 NextMainActivity（包名独立）；优先取 launcher intent
+        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (open == null) open = new Intent(this, MainActivity.class);
+        open = open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
@@ -137,7 +140,7 @@ public class KeepAliveService extends Service {
                 .build();
     }
 
-    /** 刷新通知栏：多设备连接数 + 汇总请求 / 成功 / 失败。 */
+    /** 刷新通知栏：多设备连接数 + 汇总请求 / 成功 / 失败（SF Next Compose 会话 + 主线静态会话合并）。 */
     private void updateNotification() {
         java.util.List<MainActivity.DeviceEntry> entries = MainActivity.getConnectedEntries();
         long total = 0, ok = 0, fail = 0;
@@ -150,14 +153,22 @@ public class KeepAliveService extends Service {
             }
             if (firstName == null) firstName = e.name;
         }
+        // SF Next：Compose 会话（主线静态槽位为空时生效）
+        long[] nextStats = NextLinkManager.statsForServices();
+        if (nextStats[0] > 0) {
+            total += nextStats[1]; ok += nextStats[2]; fail += nextStats[3];
+            String nextName = NextLinkManager.macForServices();
+            if (firstName == null) firstName = nextName;
+        }
+        long count = entries.size() + nextStats[0];
         String title, text;
-        if (!entries.isEmpty()) {
-            title = entries.size() > 1
-                    ? "已连接 " + entries.size() + " 台设备"
+        if (count > 0) {
+            title = count > 1
+                    ? "已连接 " + count + " 台设备"
                     : "已连接 · " + (firstName == null || firstName.isEmpty() ? "设备" : firstName);
             text = String.format(Locale.getDefault(), "总请求 %d · 成功 %d · 失败 %d", total, ok, fail);
         } else {
-            title = "SimpleFetchDroid";
+            title = "SF Next";
             text = "未连接 · 等待快应用请求";
         }
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);

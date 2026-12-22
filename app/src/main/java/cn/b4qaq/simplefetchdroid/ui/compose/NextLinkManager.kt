@@ -1,0 +1,483 @@
+package cn.b4qaq.simplefetchdroid.ui.compose
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import cn.b4qaq.simplefetchdroid.ble.BleClient
+import cn.b4qaq.simplefetchdroid.ble.SppClient
+import cn.b4qaq.simplefetchdroid.ble.Transport
+import cn.b4qaq.simplefetchdroid.device.DeviceSession
+import cn.b4qaq.simplefetchdroid.proto.Wear
+import cn.b4qaq.simplefetchdroid.sf.SfBridge
+import cn.b4qaq.simplefetchdroid.service.KeepAliveService
+import cn.b4qaq.simplefetchdroid.store.Prefs
+import cn.b4qaq.simplefetchdroid.ui.MainActivity
+
+/**
+ * SF Next 连接管理器：把主线 MainActivity 里的扫描 / 连接 / 自动重连业务
+ * 抽成与 UI 无关的单例，供纯 Compose 页面驱动。
+ *
+ * 业务规则与主线一致：
+ *  - 传输选择：已系统配对优先 SPP（auto 模式），可强制 SPP 或仅 BLE；
+ *  - auto 模式下 BLE 失败自动回退 SPP（每轮一次，防循环）；
+ *  - 认证成功后武装自动重连（延迟 / 次数来自 Prefs），用户主动断开不重连。
+ */
+object NextLinkManager {
+
+    /** 一台设备的完整会话条目（结构与主线 MainActivity.DeviceEntry 对应）。 */
+    class Entry(
+        val mac: String,
+        val transport: Transport,
+        val session: DeviceSession,
+        val bridge: SfBridge,
+        var name: String,
+    ) {
+        var transportKind: String = transport.kind()
+        var connecting: Boolean = true
+        var sppFallbackTried: Boolean = false
+        var userDisconnecting: Boolean = false
+        var autoReconnectArmed: Boolean = false
+        var autoReconnectActive: Boolean = false
+        var autoReconnectTries: Int = 0
+        var reconnectGen: Int = 0
+        var batteryValue: Int = -1
+        var appListCount: Int = 0
+        val apps = LinkedHashMap<String, Wear.AppItem>()
+    }
+
+    /** 扫描结果条目。 */
+    class FoundDevice(
+        val device: BluetoothDevice,
+        val name: String,
+        val rssi: Int,
+        val bonded: Boolean,
+        val hasKey: Boolean,
+    )
+
+    private lateinit var appContext: Context
+    private val main = Handler(Looper.getMainLooper())
+
+    // ---- Compose 可观察状态 ----
+    /** 通用刷新版本号：注册表 / 行状态变化时自增。 */
+    var rev by mutableIntStateOf(0)
+        private set
+    /** 日志版本号。 */
+    var logRev by mutableIntStateOf(0)
+        private set
+    /** 扫描中标志。 */
+    var scanning by mutableStateOf(false)
+        private set
+    /** 扫描错误提示（为空表示无）。 */
+    var scanError by mutableStateOf("")
+    /** 活动设备 MAC（当前 UI 正在查看的那台）。 */
+    var activeMac by mutableStateOf("")
+        private set
+
+    private val entries = LinkedHashMap<String, Entry>()
+    private val found = LinkedHashMap<String, FoundDevice>()
+    private val logs = ArrayDeque<String>()
+    private var scannerRef: BleClient? = null
+    private var scanAllDevices = false
+
+    fun init(context: Context) {
+        if (::appContext.isInitialized) return
+        appContext = context.applicationContext
+    }
+
+    fun prefs(): Prefs = Prefs(appContext)
+
+    // ==================== 状态读取 ====================
+
+    fun entriesList(): List<Entry> = synchronized(entries) { ArrayList(entries.values) }
+
+    fun entryFor(mac: String): Entry? = synchronized(entries) { entries[mac] }
+
+    /** 任意已认证会话（按活动设备优先）。 */
+    fun activeSession(): DeviceSession? {
+        val a = entryFor(activeMac)
+        if (a != null && a.session.isAuthed()) return a.session
+        synchronized(entries) {
+            for (e in entries.values) if (e.session.isAuthed()) return e.session
+        }
+        return null
+    }
+
+    fun activeName(): String {
+        val e = entryFor(activeMac) ?: return ""
+        return e.name
+    }
+
+    fun activeBridge(): SfBridge? = entryFor(activeMac)?.bridge
+
+    fun hasOnline(): Boolean = synchronized(entries) {
+        entries.values.any { it.session.isAuthed() || it.connecting }
+    }
+
+    fun logsSnapshot(): List<String> = synchronized(logs) { ArrayList(logs) }
+
+    fun foundList(): List<FoundDevice> = synchronized(found) { ArrayList(found.values) }
+
+    fun clearFound() { synchronized(found) { found.clear() }; bump() }
+
+    fun setScanAll(on: Boolean) { scanAllDevices = on }
+
+    fun isScanAll(): Boolean = scanAllDevices
+
+    private fun bump() { rev++ }
+    private fun log(line: String) {
+        synchronized(logs) {
+            logs.addLast(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date()) + "  " + line)
+            while (logs.size > 400) logs.removeFirst()
+        }
+        logRev++
+    }
+
+    fun appendLocalLog(line: String) = log(line)
+
+    // ==================== 扫描 ====================
+
+    private fun scanner(): BleClient {
+        scannerRef?.let { return it }
+        val s = BleClient(appContext, object : BleClient.Listener {
+            @SuppressLint("MissingPermission")
+            override fun onScanResult(device: BluetoothDevice, name: String, rssi: Int) {
+                val mac = device.address ?: return
+                val nm = if (name.isNullOrEmpty()) mac else name
+                val key = prefs().getAuthKey(mac)
+                val bonded = device.bondState == BluetoothDevice.BOND_BONDED
+                synchronized(found) {
+                    found.remove(mac)
+                    found[mac] = FoundDevice(device, nm, rssi, bonded, key.isNotEmpty())
+                    while (found.size > 60) {
+                        val first = found.keys.iterator()
+                        first.next(); first.remove()
+                    }
+                }
+                bump()
+            }
+
+            override fun onConnected(deviceName: String?) { }
+            override fun onDisconnected() { }
+            override fun onMtu(mtu: Int) { }
+            override fun onData(channel: Int, opcode: Int, payload: ByteArray?) { }
+            override fun onSessionConfig(opcode: Int) { }
+            override fun onError(stage: String?, message: String?) {
+                scanError = (stage ?: "") + ": " + (message ?: "")
+            }
+        })
+        scannerRef = s
+        return s
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startScan(): Boolean {
+        val s = scanner()
+        if (s.isScanning) return true
+        scanError = ""
+        val ok = if (scanAllDevices) s.startScanAll() else s.startScan()
+        scanning = ok
+        if (ok) log("开始扫描…")
+        else scanError = "扫描启动失败（检查蓝牙与定位权限）"
+        bump()
+        return ok
+    }
+
+    fun stopScan() {
+        scannerRef?.stopScan()
+        scanning = false
+        bump()
+    }
+
+    fun getRemoteDevice(mac: String): BluetoothDevice? = try { scanner().getRemoteDevice(mac) } catch (_: Exception) { null }
+
+    fun bondedDevices(): Set<BluetoothDevice> = try { scanner().getBondedDevices() } catch (_: Exception) { emptySet() }
+
+    // ==================== 连接 ====================
+
+    /** 连接入口：有已保存 AuthKey 直接连，否则由 UI 弹录入表单后回调本方法。 */
+    @SuppressLint("MissingPermission")
+    @JvmOverloads
+    fun connect(device: BluetoothDevice, authKey: String, forceSpp: Boolean = false) {
+        initCheck()
+        val mac = device.address
+        var name = device.name
+        if (name.isNullOrEmpty()) name = mac
+
+        val p = prefs()
+        // 已认证：切为活动设备
+        val exist = entryFor(mac)
+        if (exist != null && exist.session.isAuthed()) {
+            setActive(mac)
+            return
+        }
+        // 串行保底：关闭并发时先断开其它设备
+        if (!MainActivity.isConcurrent()) {
+            for (e in entriesList()) {
+                if (e.mac == mac) continue
+                shutdownEntry(e)
+            }
+        }
+        // 重建未认证旧条目
+        if (exist != null) shutdownEntry(exist)
+
+        // 传输选择：auto 模式下系统已配对优先 SPP；可强制 SPP / 仅 BLE
+        val mode = p.getTransportMode()
+        val bonded = device.bondState == BluetoothDevice.BOND_BONDED
+        val useSpp = forceSpp || "spp" == mode || ("auto" == mode && bonded)
+
+        val emptyListener = object : BleClient.Listener {
+            override fun onScanResult(d: BluetoothDevice?, n: String?, r: Int) {}
+            override fun onConnected(n: String?) {}
+            override fun onDisconnected() {}
+            override fun onMtu(m: Int) {}
+            override fun onData(c: Int, o: Int, p2: ByteArray?) {}
+            override fun onSessionConfig(o: Int) {}
+            override fun onError(s: String?, m: String?) {}
+        }
+        val transport: Transport = if (useSpp) {
+            SppClient(appContext, emptyListener) // setListener(devSession) 随后覆盖
+        } else {
+            BleClient(appContext, emptyListener)
+        }
+        val session = DeviceSession(transport, NextSessionListener(mac), authKey)
+        transport.setListener(session)
+        val bridge = SfBridge(session, NextBridgeListener(mac))
+        bridge.setDeviceLabel(name)
+        val entry = Entry(mac, transport, session, bridge, name)
+        entry.sppFallbackTried = useSpp // 已走 SPP 不再回退
+        synchronized(entries) { entries[mac] = entry }
+
+        p.saveLastDevice(mac, name)
+        p.saveDeviceName(mac, name)
+        setActive(mac)
+        log("连接设备: $name ($mac) [${transport.kind()}" + (if (bonded) " · 系统已配对" else "") + "]")
+        bump()
+        transport.connect(device)
+    }
+
+    private fun initCheck() {
+        if (!::appContext.isInitialized) throw IllegalStateException("NextLinkManager.init(context) 未调用")
+    }
+
+    private fun shutdownEntry(e: Entry) {
+        if (e.bridge != null) e.bridge.shutdown()
+        if (e.session != null) e.session.disconnect()
+        if (e.transport != null) e.transport.close()
+        synchronized(entries) { entries.remove(e.mac) }
+        if (e.mac == activeMac) activeMac = ""
+        bump()
+    }
+
+    /** 断开指定设备（用户主动）。 */
+    fun disconnect(mac: String, userInitiated: Boolean) {
+        val e = entryFor(mac) ?: return
+        if (userInitiated) e.userDisconnecting = true
+        log("断开设备: " + e.name)
+        e.session.disconnect()
+        // onDisconnected 回调会走 onDisconnectedFor 完成清理
+    }
+
+    /** 断开全部设备。 */
+    fun disconnectAll() {
+        for (e in entriesList()) disconnect(e.mac, true)
+    }
+
+    private fun setActive(mac: String) {
+        activeMac = mac
+        bump()
+    }
+
+    // ==================== 会话回调（对应主线 onXxxFor） ====================
+
+    private class NextSessionListener(val mac: String) : DeviceSession.Listener {
+        override fun onStateChanged(s: DeviceSession.State) {
+            val e = entryFor(mac) ?: return
+            if (s == DeviceSession.State.AUTHED) {
+                e.connecting = false
+                e.autoReconnectArmed = true
+                e.autoReconnectActive = false
+                e.autoReconnectTries = 0
+                e.autoReconnectActive = false
+                log("认证成功: " + e.name)
+                if (!MainActivity.isConcurrent() || e.mac == activeMac) e.session.requestAppList()
+                KeepAliveService.start(appContext)
+            }
+            bump()
+        }
+
+        override fun onAuthResult(ok: Boolean, message: String?) {
+            if (!ok) log("认证失败: $message")
+        }
+
+        override fun onAppList(l: MutableList<Wear.AppItem>) {
+            val e = entryFor(mac) ?: return
+            synchronized(e.apps) {
+                e.apps.clear()
+                for (it2 in l) e.apps[it2.packageName] = it2
+            }
+            e.appListCount = l.size
+            log("应用列表已更新（" + l.size + " 个）: " + e.name)
+            bump()
+        }
+
+        override fun onAppOnline(pkg: String) {
+            log("快应用上线: $pkg")
+            bump()
+        }
+
+        override fun onInterconnectMessage(pkg: String?, text: String?) {
+            log("互通消息 [$pkg]: $text")
+        }
+
+        override fun onLog(line: String?) { }
+
+        override fun onDisconnected() { onDisconnectedFor(mac) }
+    }
+
+    private class NextBridgeListener(val mac: String) : SfBridge.Listener {
+        override fun onStatusChanged(pkg: String?, status: SfBridge.Status?) { bump() }
+        override fun onStatsChanged() { bump() }
+        override fun onLog(line: String?) { }
+        override fun onRequestsChanged() { bump() }
+    }
+
+    /** 某台设备断开：SPP 回退 → 自动重连决策 → 清理注册表。 */
+    private fun onDisconnectedFor(mac: String) {
+        val e = entryFor(mac) ?: return
+        val p = prefs()
+        e.connecting = false
+        val wasActive = mac == activeMac
+
+        // auto 模式兜底：BLE 失败自动改走 SPP
+        val tmode = p.getTransportMode()
+        val key = p.getAuthKey(mac)
+        if ("auto" == tmode && !e.sppFallbackTried && "BLE" == e.transportKind
+            && !e.userDisconnecting && !e.session.isAuthed() && key.isNotEmpty()) {
+            e.sppFallbackTried = true
+            val dev = getRemoteDevice(mac)
+            if (dev != null) {
+                log("BLE 连接失败，自动回退到 SPP 通道: $mac")
+                connect(dev, key, true)
+                return
+            }
+        }
+
+        // 自动重连决策
+        val armed = e.autoReconnectArmed
+        val user = e.userDisconnecting
+        e.userDisconnecting = false
+        if (user) {
+            e.autoReconnectArmed = false
+            e.autoReconnectActive = false
+        } else if (armed && p.isAutoReconnectEnabled()) {
+            e.autoReconnectActive = true
+            e.reconnectGen++
+            scheduleAutoReconnect(mac, e.reconnectGen)
+        } else {
+            e.autoReconnectArmed = false
+            e.autoReconnectActive = false
+        }
+
+        // 统计入历史
+        if (e.bridge != null) {
+            p.addStats(e.bridge.totalRequests, e.bridge.okRequests, e.bridge.failedRequests)
+            e.bridge.shutdown()
+        }
+        log("设备连接已断开: " + e.name + " (" + mac + ")")
+
+        synchronized(entries) { entries.remove(mac) }
+        if (wasActive) {
+            activeMac = ""
+            // 别名切到另一台仍在线设备
+            synchronized(entries) {
+                for (d in entries.values) if (d.session.isAuthed()) { activeMac = d.mac; break }
+            }
+        }
+        if (hasOnline()) KeepAliveService.start(appContext) else KeepAliveService.stop(appContext)
+        bump()
+    }
+
+    private fun scheduleAutoReconnect(mac: String, gen: Int) {
+        val p = prefs()
+        val max = p.getReconnectMax()
+        val delayMs = p.getReconnectDelaySeconds() * 1000L
+        main.postDelayed({
+            val e = entryFor(mac) ?: return@postDelayed
+            if (gen != e.reconnectGen) return@postDelayed
+            if (e.autoReconnectTries >= max) {
+                e.autoReconnectActive = false
+                e.autoReconnectArmed = false
+                log("自动重连已达上限（$max 次），停止尝试: $mac")
+                bump()
+                return@postDelayed
+            }
+            if (e.session.isAuthed()) { e.autoReconnectActive = false; return@postDelayed }
+            val k = p.getAuthKey(mac)
+            if (k.isEmpty()) { e.autoReconnectActive = false; return@postDelayed }
+            e.autoReconnectTries++
+            log("自动重连第 " + e.autoReconnectTries + "/$max 次: $mac")
+            val dev = getRemoteDevice(mac)
+            if (dev != null) connect(dev, k, "spp" == e.transportKind)
+            bump()
+        }, delayMs)
+    }
+
+    // ==================== 电量查询（与设备信息页一致：加密 PB System.GetDeviceStatus） ====================
+
+    /** 后台线程查询活动设备电量并缓存到条目。 */
+    fun refreshBattery(timeoutMs: Long = 8000, onDone: ((Int) -> Unit)? = null) {
+        val e = entryFor(activeMac) ?: run { onDone?.invoke(-1); return }
+        Thread {
+            val b = if (e.session.isAuthed()) try { e.session.queryBatteryInfo(timeoutMs) } catch (_: Exception) { -1 } else -1
+            e.batteryValue = b
+            main.post { onDone?.invoke(b); bump() }
+        }.start()
+    }
+
+    // ==================== 服务端兼容访问器 ====================
+
+    /** 供 NotificationForwarder / KeepAliveService 兜底：Next 会话优先，回退主线静态槽位。 */
+    @JvmStatic
+    fun sessionForServices(): DeviceSession? {
+        if (::appContext.isInitialized) {
+            activeSession()?.let { return it }
+        }
+        return MainActivity.getStaticSession()
+    }
+
+    /** 供 NotificationForwarder 显示设备名：Next 活动设备优先。 */
+    @JvmStatic
+    fun macForServices(): String {
+        if (::appContext.isInitialized) {
+            val n = activeName()
+            if (n.isNotEmpty()) return n
+        }
+        return MainActivity.getStaticMac()
+    }
+
+    /** 供 KeepAliveService 统计：[count, totalRequests, okRequests, failedRequests]。 */
+    @JvmStatic
+    fun statsForServices(): LongArray {
+        var count = 0L; var total = 0L; var ok = 0L; var fail = 0L
+        for (e in entriesList()) {
+            count++
+            val b = e.bridge ?: continue
+            total += b.totalRequests; ok += b.okRequests; fail += b.failedRequests
+        }
+        return longArrayOf(count, total, ok, fail)
+    }
+
+    /** 供 KeepAliveService 自检：Next 会话是否仍在线。 */
+    @JvmStatic
+    fun hasOnlineForServices(): Boolean {
+        if (!::appContext.isInitialized) return false
+        return hasOnline()
+    }
+}

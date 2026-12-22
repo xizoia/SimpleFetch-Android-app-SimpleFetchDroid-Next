@@ -10,6 +10,7 @@ import java.util.Map;
 import cn.b4qaq.simplefetchdroid.device.DeviceSession;
 import cn.b4qaq.simplefetchdroid.store.Prefs;
 import cn.b4qaq.simplefetchdroid.ui.MainActivity;
+import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager;
 
 /**
  * 手机通知转发器：把系统通知转成正向 protobuf 下发到当前已认证设备。
@@ -100,7 +101,7 @@ public final class NotificationForwarder {
             return;
         }
 
-        DeviceSession session = MainActivity.getStaticSession();
+        DeviceSession session = NextLinkManager.sessionForServices();
         if (session == null) {
             Log.w(TAG, "丢弃：无活动会话（进程可能被回收/设备未连接）" + event.pkg);
             return;
@@ -164,7 +165,7 @@ public final class NotificationForwarder {
                 sent.put(event.key, new SentEntry(signature, now));
             }
             Log.i(TAG, "已推送 " + event.pkg + " / " + title
-                    + "（设备=" + MainActivity.getStaticMac() + "）");
+                    + "（设备=" + NextLinkManager.macForServices() + "）");
         } else {
             Log.w(TAG, "下发失败 " + event.pkg + " / " + title);
         }

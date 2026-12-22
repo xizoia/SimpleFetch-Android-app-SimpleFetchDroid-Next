@@ -1,3 +1,16 @@
+# SF Next（SimpleFetchDroid Next）
+
+> 本分支为 SF Next 路线：**全套 UI 由 Jetpack Compose + Mochi Compose 实现**，不再使用主线旧 View UI。
+>
+> - **独立包名**：`cn.b4qaq.simplefetchdroid.next`（可与正式版共存安装），应用名「SF Next」
+> - **版本**：1.5.214-sfnext-full（versionCode 221）
+> - **业务层**：与主线完全一致（BLE + SPP 双传输、Canopus、file_drop v2、ws_bridge、通知同步、应用/表盘管理、Eclipse/Eternal 同步器）
+> - **连接管理**：`NextLinkManager` 单例替代旧 MainActivity 的连接/扫描/自动重连职能；保活与通知转发服务自动识别 Next 会话
+> - **页面**：主页 / 连接设备（扫描 + 配对 + AuthKey 录入）/ 设备信息 / 应用与表盘 / 安装资源 / 文件投送 / WS 上屏 / 通知同步 / Eclipse / Eternal / 日志 / 设置（外观 / 传输方式 / 多设备 / 自动重连 / 开发者模式）
+> - Eclipse / Eternal 为精简面板（连接 + 状态 + 缓存概览），完整交互界面将在后续版本迭代
+
+---
+
 # SimpleFetchDroid
 
 将 [SimpleFetch](https://github.com/B4QAQ/SimpleFetch-AstroBoxV2-Plugins)（AstroBox V2 插件）移植为**独立安卓 APK**：不依赖 AstroBox 宿主，独立实现小米手环/手表的 BLE 连接、V5 协议栈认证、快应用互联与 SF HTTP 代理，让不支持 `@system.fetch` 的快应用通过手机网络联网。

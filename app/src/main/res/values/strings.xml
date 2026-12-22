@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">SimpleFetchDroid</string>
+    <string name="app_name">SF Next</string>
     <string name="splash_status">应用正在初始化</string>
     <string name="splash_tip">SimpleFetchDroid: 正在预载资源</string>
     <string name="quick_connect">上次设备 · 一键连接</string>
@@ -868,7 +868,7 @@
     <!-- 通知同步（手机通知 → 手表） -->
     <string name="func_notif_sync">通知同步(实验性)</string>
     <string name="func_notif_sync_sub">把手机通知推送到手表，可按需筛选应用</string>
-    <string name="notif_listener_label">SimpleFetchDroid 通知同步</string>
+    <string name="notif_listener_label">SF Next 通知同步</string>
     <string name="notif_title">通知同步</string>
     <string name="notif_back_label">工具箱</string>
     <string name="notif_intro">开启后，白名单内 App 的新通知会实时推送到当前已连接的手表；通知被清除时手表端同步移除。</string>

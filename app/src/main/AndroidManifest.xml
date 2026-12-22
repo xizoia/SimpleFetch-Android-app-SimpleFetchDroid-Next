@@ -65,7 +65,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 旧 View UI 主页：完整功能入口，从 SF Next 主页可达 -->
+        <!-- 旧 View UI 主页：仅保留注册以兼容内部回退跳转，SF Next 全套界面均为 Compose，不再作为入口 -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="false"

@@ -1,26 +1,36 @@
 package cn.b4qaq.simplefetchdroid.ui.compose
 
-import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import cn.b4qaq.simplefetchdroid.BuildConfig
-import cn.b4qaq.simplefetchdroid.device.DeviceSession
-import cn.b4qaq.simplefetchdroid.store.Prefs
-import cn.b4qaq.simplefetchdroid.ui.DeviceInfoActivity
-import cn.b4qaq.simplefetchdroid.ui.MainActivity
-import cn.b4qaq.simplefetchdroid.ui.SettingsActivity
-import ui.feice.mochi.basic.Text
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.DevicesPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.DeviceInfoPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.EclipsePage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.EternalPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.FileDropPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.InstallPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.LogsPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.ManagePage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.NotificationSyncPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.SettingsNextPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.WebShellPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.WsBridgePage
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
@@ -29,117 +39,202 @@ import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
 
-/**
- * SF Next：Jetpack Compose + Mochi Compose 主页试点。
- *
- * 业务层完全复用 main 路线的纯 Java 实现（ble / device / proto / canopus ...）：
- * 通过 MainActivity 的静态会话访问器读取当前连接状态，电量走与设备信息页一致的
- * DeviceSession.queryBatteryInfo（加密 PB 通道 System.GetDeviceStatus）。
- * 完整功能页（旧 View UI）保留并通过「完整功能」入口可达，两套 UI 共存于同一进程。
- */
+/** SF Next 页面路由。 */
+sealed interface Screen {
+    data object Home : Screen
+    data object Devices : Screen
+    data object DeviceInfo : Screen
+    data object Manage : Screen
+    data object Install : Screen
+    data object FileDrop : Screen
+    data object WsBridge : Screen
+    data object NotifSync : Screen
+    data object Eclipse : Screen
+    data object Eternal : Screen
+    data object Logs : Screen
+    data object Settings : Screen
+    data class Web(val url: String, val title: String) : Screen
+}
+
+/** 全局导航栈（单 Activity 内切换）。 */
+object NextNav {
+    val stack = mutableStateListOf<Screen>()
+
+    /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
+    var themeController by mutableStateOf<ThemeController?>(null)
+
+    fun applyTheme(mode: ColorSchemeMode) {
+        themeController = ThemeController(mode, Color(0xFF3D7DFE))
+    }
+
+    fun push(s: Screen) { stack.add(s) }
+    fun pop() { if (stack.isNotEmpty()) stack.removeAt(stack.size - 1) }
+    fun current(): Screen = stack.lastOrNull() ?: Screen.Home
+    fun reset() { stack.clear() }
+}
+
 class NextMainActivity : ComponentActivity() {
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        NextLinkManager.init(applicationContext)
+        NextNav.reset()
         setContent {
-            MochiTheme(
-                controller = remember {
-                    ThemeController(ColorSchemeMode.System, keyColor = Color(0xFF3D7DFE))
-                },
-            ) {
-                HomeScreen()
+            val initial = remember { ThemeController(NextTheme.schemeMode(this), keyColor = Color(0xFF3D7DFE)) }
+            if (NextNav.themeController == null) NextNav.themeController = initial
+            val controller = NextNav.themeController ?: initial
+            MochiTheme(controller = controller) {
+                AppRoot()
             }
+        }
+    }
+
+    fun requestLinkPermissions() {
+        val perms = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            arrayOf(
+                android.Manifest.permission.BLUETOOTH_SCAN,
+                android.Manifest.permission.BLUETOOTH_CONNECT,
+            )
+        } else {
+            arrayOf(
+                android.Manifest.permission.BLUETOOTH,
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+            )
+        }
+        permissionLauncher.launch(perms)
+    }
+}
+
+@Composable
+private fun AppRoot() {
+    val activity = LocalContext.current as NextMainActivity
+    // 依赖 rev/logRev 触发重组（NextLinkManager 内部状态变化）
+    val rev = NextLinkManager.rev
+    val logRev = NextLinkManager.logRev
+    when (val screen = NextNav.current()) {
+        Screen.Home -> HomeScreen(activity, rev, logRev)
+        Screen.Devices -> {
+            BackHandler { NextNav.pop() }
+            DevicesPage(activity)
+        }
+        Screen.DeviceInfo -> {
+            BackHandler { NextNav.pop() }
+            DeviceInfoPage()
+        }
+        Screen.Manage -> {
+            BackHandler { NextNav.pop() }
+            ManagePage()
+        }
+        Screen.Install -> {
+            BackHandler { NextNav.pop() }
+            InstallPage()
+        }
+        Screen.FileDrop -> {
+            BackHandler { NextNav.pop() }
+            FileDropPage()
+        }
+        Screen.WsBridge -> {
+            BackHandler { NextNav.pop() }
+            WsBridgePage()
+        }
+        Screen.NotifSync -> {
+            BackHandler { NextNav.pop() }
+            NotificationSyncPage()
+        }
+        Screen.Eclipse -> {
+            BackHandler { NextNav.pop() }
+            EclipsePage()
+        }
+        Screen.Eternal -> {
+            BackHandler { NextNav.pop() }
+            EternalPage()
+        }
+        Screen.Logs -> {
+            BackHandler { NextNav.pop() }
+            LogsPage()
+        }
+        Screen.Settings -> {
+            BackHandler { NextNav.pop() }
+            SettingsNextPage()
+        }
+        is Screen.Web -> {
+            BackHandler { NextNav.pop() }
+            WebShellPage(screen.title, screen.url)
         }
     }
 }
 
 @Composable
-private fun HomeScreen() {
+private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    var battery by remember { mutableIntStateOf(-2) } // -2=未查询
+    val session = NextLinkManager.activeSession()
+    val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
+    val authed = session?.isAuthed() == true
+    val connecting = entry?.connecting == true
+    val name = NextLinkManager.activeName()
 
-    var sessionState by remember { mutableStateOf("检查中…") }
-    var authed by remember { mutableStateOf(false) }
-    var battery by remember { mutableStateOf<Int?>(null) }
-    var lastDevice by remember { mutableStateOf("") }
+    fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
 
-    fun refresh() {
-        if (activity == null || activity.isFinishing) return
-        sessionState = "刷新中…"
-        Thread {
-            val s: DeviceSession? = MainActivity.getStaticSessionFor("")
-            val name = MainActivity.getStaticName()
-            val ok = s != null && s.isAuthed()
-            val b = if (s != null && s.isAuthed()) s.queryBatteryInfo(8000) else -1
-            activity.runOnUiThread {
-                authed = ok
-                sessionState = if (ok) "已连接 · $name" else "未连接"
-                battery = if (b >= 0) b else null
-            }
-        }.start()
-    }
-
-    LaunchedEffect(Unit) {
-        val prefs = Prefs(context)
-        val mac = prefs.getLastDeviceMac()
-        lastDevice = if (mac.isEmpty()) "—" else
-            (prefs.getDeviceName(mac).ifEmpty { mac })
-        refresh()
-    }
-
-    MochiLazyLargeTitleScaffold(title = "SimpleFetchDroid") {
+    MochiLazyLargeTitleScaffold(title = "SF Next") {
         mochiListSection(key = "device") {
-            row("device") { MochiListRow(title = "设备", trailing = { Text(sessionState) }) }
+            row("state") {
+                MochiListRow(
+                    title = "设备状态",
+                    subtitle = if (name.isNotEmpty() && (authed || connecting)) name else null,
+                    trailing = {
+                        ui.feice.mochi.basic.Text(
+                            when {
+                                authed -> "已连接"
+                                connecting -> "连接中…"
+                                else -> "未连接"
+                            },
+                        )
+                    },
+                    onClick = { NextNav.push(Screen.Devices) },
+                    chevron = true,
+                )
+            }
+            row("transport") {
+                MochiListRow(title = "传输方式", trailing = { ui.feice.mochi.basic.Text(entry?.transportKind ?: "—") })
+            }
             row("battery") {
                 MochiListRow(
                     title = "电量",
-                    trailing = { Text(battery?.let { "$it%" } ?: "未知") },
-                )
-            }
-            row("last") { MochiListRow(title = "上次连接", trailing = { Text(lastDevice) }) }
-        }
-        mochiListSection(key = "actions") {
-            row("open_full") {
-                MochiListRow(
-                    title = "连接设备 / 完整功能",
-                    chevron = true,
-                    onClick = {
-                        context.startActivity(Intent(context, MainActivity::class.java))
+                    trailing = {
+                        ui.feice.mochi.basic.Text(
+                            if (battery >= 0) "$battery%" else if (authed) "未查询" else "—",
+                        )
                     },
-                )
-            }
-            row("devinfo") {
-                MochiListRow(
-                    title = "设备信息",
-                    chevron = true,
-                    onClick = { context.startActivity(Intent(context, DeviceInfoActivity::class.java)) },
-                )
-            }
-            row("settings") {
-                MochiListRow(
-                    title = "设置",
-                    chevron = true,
-                    onClick = { context.startActivity(Intent(context, SettingsActivity::class.java)) },
-                )
-            }
-            row("refresh") {
-                MochiListRow(
-                    title = "刷新状态与电量",
                     onClick = {
-                        if (!authed) {
-                            Toast.makeText(context, "尚未连接设备，请先进入完整功能连接", Toast.LENGTH_SHORT).show()
-                        }
-                        refresh()
+                        if (!authed) { toast("尚未连接设备"); return@MochiListRow }
+                        battery = -1
+                        NextLinkManager.refreshBattery { b -> battery = b }
                     },
                 )
             }
         }
-        mochiListSection(key = "about") {
+        mochiListSection(key = "funcs") {
+            row("info") { MochiListRow(title = "设备信息", chevron = true, onClick = { if (authed) NextNav.push(Screen.DeviceInfo) else toast("尚未连接设备") }) }
+            row("manage") { MochiListRow(title = "应用与表盘管理", chevron = true, onClick = { if (authed) NextNav.push(Screen.Manage) else toast("尚未连接设备") }) }
+            row("install") { MochiListRow(title = "安装资源（快应用 / 表盘）", chevron = true, onClick = { if (authed) NextNav.push(Screen.Install) else toast("尚未连接设备") }) }
+            row("filedrop") { MochiListRow(title = "文件投送（开发者）", chevron = true, onClick = { if (authed) NextNav.push(Screen.FileDrop) else toast("尚未连接设备") }) }
+            row("wsbridge") { MochiListRow(title = "WS 消息上屏（开发者）", chevron = true, onClick = { if (authed) NextNav.push(Screen.WsBridge) else toast("尚未连接设备") }) }
+            row("notif") { MochiListRow(title = "通知同步", chevron = true, onClick = { NextNav.push(Screen.NotifSync) }) }
+            row("eclipse") { MochiListRow(title = "Eclipse 同步器", chevron = true, onClick = { if (authed) NextNav.push(Screen.Eclipse) else toast("尚未连接设备") }) }
+            row("eternal") { MochiListRow(title = "Eternal 天气同步器", chevron = true, onClick = { if (authed) NextNav.push(Screen.Eternal) else toast("尚未连接设备") }) }
+            row("logs") { MochiListRow(title = "运行日志", chevron = true, onClick = { NextNav.push(Screen.Logs) }) }
+        }
+        mochiListSection(key = "app") {
+            row("settings") { MochiListRow(title = "设置", chevron = true, onClick = { NextNav.push(Screen.Settings) }) }
             row("version") {
                 MochiListRow(
                     title = "版本",
-                    trailing = { Text("v${BuildConfig.VERSION_NAME} · SF Next") },
+                    trailing = { ui.feice.mochi.basic.Text("v${BuildConfig.VERSION_NAME}") },
                 )
             }
         }

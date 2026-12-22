@@ -9,11 +9,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "cn.b4qaq.simplefetchdroid"
+        applicationId = "cn.b4qaq.simplefetchdroid.next"
         minSdk = 24
         targetSdk = 36
-        versionCode = 220
-        versionName = "1.5.213-sfnext"
+        versionCode = 221
+        versionName = "1.5.214-sfnext-full"
     }
 
     buildTypes {
