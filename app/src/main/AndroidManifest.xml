@@ -53,8 +53,9 @@
         android:usesCleartextTraffic="true"
         android:allowBackup="true">
 
+        <!-- SF Next：Compose + Mochi 主页（launcher） -->
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".ui.compose.NextMainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:launchMode="singleTask">
@@ -63,6 +64,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 旧 View UI 主页：完整功能入口，从 SF Next 主页可达 -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:launchMode="singleTask" />
 
         <!-- 设备查询页：查看表盘 / 存储空间 -->
         <activity

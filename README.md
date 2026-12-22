@@ -8,6 +8,17 @@
 
 ---
 
+## SF Next 分支（Compose + Mochi UI 路线）
+
+> 本分支 `sf-next` 为**UI 路线实验分支**。`main` 分支保持原路线：手写 `build.sh` 构建、纯 Java View + XML、无 AndroidX 依赖，功能持续迭代，不受本分支影响。
+
+- 技术栈：Gradle 8.14.3 + AGP 8.13.2 + Kotlin 2.3.21 + Jetpack Compose（BOM 2026.12.00）+ [mochi-compose 0.6.6](https://github.com/feice11/mochi-compose)（iOS 风格动效、G2 连续曲率圆角、AGSL 液态玻璃），compileSdk 36 / minSdk 24。
+- 业务层**零改动**：`ble / device / frame / proto / canopus / eclipse / sf / install / service / store` 等纯 Java 包原样纳入，与 `main` 分支完全一致。
+- UI 双路线共存：launcher 为 Compose 主页 `ui.compose.NextMainActivity`（Mochi 风格试点，展示连接状态 / 电量 / 快捷入口），完整功能页（旧 View UI）全部保留，从主页「连接设备 / 完整功能」进入。
+- 构建：`./gradlew assembleDebug`（需 JDK 17+、Android SDK platform 36）。
+
+---
+
 ## 一、使用的开源项目
 
 本项目**运行时零第三方依赖**——所有协议（protobuf 编解码、V2 帧、V5 认证、AES-CCM/CTR、HMAC/kdf 等）均为**纯 Java 手写实现**，仅依赖 Android 平台框架（AOSP）。下列开源项目是**设计思路与协议实现的参考来源**（移植 / 对拍验证），并非编译期或运行期依赖：
