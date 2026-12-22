@@ -3,7 +3,8 @@
 > 本分支为 SF Next 路线：**全套 UI 由 Jetpack Compose + Mochi Compose 实现**，不再使用主线旧 View UI。
 >
 > - **独立包名**：`cn.b4qaq.simplefetchdroid.next`（可与正式版共存安装），应用名「SF Next」
-> - **版本**：1.5.214-sfnext-full（versionCode 221）
+> - **版本**：1.5.215-sfnext-full（versionCode 222）
+> - **整体布局（与 SF 主线一致）**：底部 4 个 Tab「首页 / 请求&日志 / 账号 / 设置」，每个 Tab 独立子页栈；首页只保留 Hero 连接卡片、绑定卡片、提示、最近应用、6 张功能区卡片与应用列表，开发者工具（file_drop / ws_bridge）收拢在「设备上应用同步器」子页，请求与日志归入「请求&日志」Tab，账号网页归入「账号」Tab，不再一页铺开所有功能
 > - **业务层**：与主线完全一致（BLE + SPP 双传输、Canopus、file_drop v2、ws_bridge、通知同步、应用/表盘管理、Eclipse/Eternal 同步器）
 > - **连接管理**：`NextLinkManager` 单例替代旧 MainActivity 的连接/扫描/自动重连职能；保活与通知转发服务自动识别 Next 会话
 > - **页面**：主页 / 连接设备（扫描 + 配对 + AuthKey 录入）/ 设备信息 / 应用与表盘 / 安装资源 / 文件投送 / WS 上屏 / 通知同步 / Eclipse / Eternal / 日志 / 设置（外观 / 传输方式 / 多设备 / 自动重连 / 开发者模式）
