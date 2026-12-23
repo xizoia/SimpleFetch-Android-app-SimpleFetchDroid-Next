@@ -3,10 +3,15 @@ package cn.b4qaq.simplefetchdroid.ui.compose.pages
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,20 +20,29 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cn.b4qaq.simplefetchdroid.canopus.FileDropClient
 import cn.b4qaq.simplefetchdroid.canopus.WsBridgeClient
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
 import cn.b4qaq.simplefetchdroid.install.ResourceInstaller
 import cn.b4qaq.simplefetchdroid.proto.Wear
+import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
+import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
+import ui.feice.mochi.theme.darkColorScheme
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 
@@ -36,6 +50,27 @@ private val pool = Executors.newCachedThreadPool()
 
 private fun toast(context: android.content.Context, s: String) =
     Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
+
+/** 二级页面左上角返回键。 */
+@Composable
+private fun NextBackIcon() { NextBackButton { NextNav.pop() } }
+
+/** 与 SF DeviceManageActivity.pill 一致的操作按钮。 */
+@Composable
+private fun ActionButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
+    val scheme = NextNav.themeController?.currentColorScheme() ?: darkColorScheme(Color(0xFF3D7DFE))
+    val bg = if (danger) Color(0xFFC62828) else scheme.primaryContainer
+    val fg = if (danger) Color.White else scheme.onPrimaryContainer
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = fg, style = TextStyle(fontSize = 11.sp))
+    }
+}
 
 /** 目标设备选择 section（已连接设备列表）。 */
 private fun androidx.compose.foundation.lazy.LazyListScope.deviceTargetSection(selectedMac: String, onSelect: (String) -> Unit) {
@@ -46,13 +81,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.deviceTargetSection(s
                 MochiListRow(
                     title = e.name,
                     subtitle = e.mac,
-                    trailing = { ui.feice.mochi.basic.Text(if (e.mac == selectedMac) "当前" else "") },
+                    trailing = { Text(if (e.mac == selectedMac) "当前" else "") },
                     onClick = { onSelect(e.mac) },
                 )
             }
         }
-    
-            row("target_note") { MochiListRow(title = "提示", subtitle = (if (entries.isEmpty()) "未连接设备，请先在主页连接手环" else null).toString()) }}
+    }
 }
 
 private fun sessionFor(mac: String): DeviceSession? = NextLinkManager.entryFor(mac)?.session
@@ -103,7 +137,7 @@ fun FileDropPage() {
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "文件投送") {
+    MochiLazyLargeTitleScaffold(title = "文件投送", navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(selectedMac) { selectedMac = it }
         mochiListSection(key = "mode") {
             row("reliable") {
@@ -116,7 +150,7 @@ fun FileDropPage() {
                 MochiListRow(
                     title = "速度档位",
                     trailing = {
-                        ui.feice.mochi.basic.Text(when (speed) {
+                        Text(when (speed) {
                             FileDropClient.SPEED_SLOW -> "慢"
                             FileDropClient.SPEED_MEDIUM -> "中"
                             else -> "快"
@@ -141,8 +175,7 @@ fun FileDropPage() {
                     },
                 )
             }
-        
-            row("mode_note") { MochiListRow(title = "提示", subtitle = ("可靠模式：断点续传 / NACK 重传 / 完成确认；极速模式：v1 行为").toString()) }}
+        }
         mochiListSection(key = "delete") {
             row("del_name") {
                 MochiTextField(
@@ -166,14 +199,14 @@ fun FileDropPage() {
                             appendLog("✗ 删除异常: ${e.message}")
                         }
                     }
-                }) { ui.feice.mochi.basic.Text("删除设备上的文件") }
+                }) { Text("删除设备上的文件") }
             }
         }
         mochiListSection(key = "logs") {
             row("loglist") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     for (l in logs.takeLast(30)) {
-                        ui.feice.mochi.basic.Text(l, modifier = Modifier.padding(vertical = 1.dp))
+                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
             }
@@ -193,7 +226,7 @@ fun WsBridgePage() {
 
     fun appendLog(l: String) { logs.add(l); while (logs.size > 300) logs.removeAt(0) }
 
-    MochiLazyLargeTitleScaffold(title = "WS 消息上屏") {
+    MochiLazyLargeTitleScaffold(title = "WS 消息上屏", navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(selectedMac) { selectedMac = it }
         mochiListSection(key = "ws") {
             row("url") {
@@ -252,13 +285,12 @@ fun WsBridgePage() {
                     },
                 )
             }
-        
-            row("ws_note") { MochiListRow(title = "提示", subtitle = ("手环端需安装 ws_bridge AB 插件；total=0 的消息清空手环显示").toString()) }}
+        }
         mochiListSection(key = "logs") {
             row("loglist") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     for (l in logs.takeLast(30)) {
-                        ui.feice.mochi.basic.Text(l, modifier = Modifier.padding(vertical = 1.dp))
+                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
             }
@@ -293,7 +325,6 @@ fun InstallPage() {
                 try {
                     val lower = name.lowercase()
                     if (lower.endsWith(".rpk") && s.canopusAvailable()) {
-                        // Canopus 模块安装（带进度回调）
                         s.installCanopusModule(bytes, object : cn.b4qaq.simplefetchdroid.canopus.CanopusClient.Progress {
                             override fun onProgress(value: Double) {
                                 progress = (value * 100).toInt()
@@ -323,7 +354,7 @@ fun InstallPage() {
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "安装资源") {
+    MochiLazyLargeTitleScaffold(title = "安装资源", navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(selectedMac) { selectedMac = it }
         mochiListSection(key = "install") {
             row("pick") {
@@ -340,13 +371,12 @@ fun InstallPage() {
                     },
                 )
             }
-        
-            row("install_note") { MochiListRow(title = "提示", subtitle = ("支持 .rpk（快应用 / Canopus 模块）、.face / .zip（表盘）；发送延迟在设置页调整").toString()) }}
+        }
         mochiListSection(key = "logs") {
             row("loglist") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     for (l in logs.takeLast(30)) {
-                        ui.feice.mochi.basic.Text(l, modifier = Modifier.padding(vertical = 1.dp))
+                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
             }
@@ -354,100 +384,212 @@ fun InstallPage() {
     }
 }
 
-// ==================== 应用与表盘管理 ====================
+// ==================== 应用桥接（独立页面，对应 SF 主页 apps_panel） ====================
+
+@Composable
+fun AppBridgePage() {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
+    val apps: List<Wear.AppItem> = remember {
+        val map = entry?.apps ?: return@remember emptyList()
+        synchronized(map) { map.values.toList() }
+    }
+    val q = query.trim().lowercase()
+    val filtered = apps.filter {
+        q.isEmpty() || (it.appName ?: "").lowercase().contains(q) || (it.packageName ?: "").lowercase().contains(q)
+    }
+
+    MochiLazyLargeTitleScaffold(title = "应用桥接", navigationIcon = { NextBackIcon() }) {
+        mochiListSection(key = "search") {
+            row("input") {
+                MochiTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    placeholder = "搜索应用",
+                )
+            }
+        }
+        mochiListSection(key = "apps") {
+            if (filtered.isEmpty()) {
+                row("empty") { MochiListRow(title = "暂无快应用") }
+            } else {
+                for (a in filtered) {
+                    row("app_" + a.packageName) {
+                        MochiListRow(
+                            title = if (a.appName.isNullOrEmpty()) a.packageName else a.appName,
+                            subtitle = a.packageName + " · v${a.versionCode}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==================== 应用与表盘管理（与 SF DeviceManageActivity 一致：分类 + 操作按钮） ====================
 
 @Composable
 fun ManagePage() {
     val context = LocalContext.current
+    var category by remember { mutableIntStateOf(0) } // 0=表盘 1=应用 2=模块
     var watchfaces by remember { mutableStateOf(listOf<Wear.WatchfaceItem>()) }
     var apps by remember { mutableStateOf(listOf<Wear.AppItem>()) }
-    var error by remember { mutableStateOf("") }
+    var modules by remember { mutableStateOf<List<cn.b4qaq.simplefetchdroid.canopus.CpcProtocol.ModuleInfo>?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
-    LaunchedEffect(Unit) {
-        val s = entry?.session ?: return@LaunchedEffect
+    val session = entry?.session
+
+    fun loadAll() {
+        val s = session ?: return
         busy = true
-        Thread {
+        pool.execute {
             try {
                 val w = s.queryWatchfaceList(8000)
                 val a = s.queryAppList(8000)
-                watchfaces = w; apps = a
+                val m = try {
+                    if (s.canopusAvailable()) s.queryModules(8000) else null
+                } catch (_: Exception) { null }
+                watchfaces = w; apps = a; modules = m
             } catch (e: Exception) {
-                error = e.message ?: "查询失败"
+                toast(context, "查询失败: ${e.message}")
             } finally {
                 busy = false
             }
-        }.start()
-    }
-
-    fun doAction(work: () -> String) {
-        busy = true
-        pool.execute {
-            try { error = work() } catch (e: Exception) { error = e.message ?: "操作失败" }
-            busy = false
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "应用与表盘") {
-        mochiListSection(key = "wfs") {
-            row("refresh") {
-                MochiListRow(title = if (busy) "处理中…" else "刷新列表", onClick = {
-                    val s = entry?.session ?: return@MochiListRow
-                    busy = true
-                    Thread {
-                        try {
-                            watchfaces = s.queryWatchfaceList(8000)
-                            apps = s.queryAppList(8000)
-                            error = ""
-                        } catch (e: Exception) {
-                            error = e.message ?: "查询失败"
-                        }
-                        busy = false
-                    }.start()
-                })
+    LaunchedEffect(Unit) { loadAll() }
+
+    fun doAction(work: () -> Boolean) {
+        busy = true
+        pool.execute {
+            try {
+                val ok = work()
+                toast(context, if (ok) "操作成功" else "操作失败")
+                if (ok) loadAll()
+            } catch (e: Exception) {
+                toast(context, "操作失败: ${e.message}")
+            } finally {
+                busy = false
             }
-            for (w in watchfaces) {
-                row("wf_" + w.id) {
-                    MochiListRow(
-                        title = (if (w.current) "● " else "") + w.name,
-                        subtitle = "表盘 · v${w.versionCode}",
-                        trailing = { ui.feice.mochi.basic.Text(if (w.current) "使用中" else "切换 / 删除") },
-                        onClick = {
-                            val s = entry?.session ?: return@MochiListRow
-                            if (w.current) {
-                                doAction {
-                                    val ok = s.removeWatchface(w.id, 8000)
-                                    if (ok) "已删除表盘 ${w.name}" else "删除失败"
-                                }
-                            } else {
-                                doAction {
-                                    val ok = s.setWatchface(w.id)
-                                    if (ok) "已切换到 ${w.name}" else "切换失败"
-                                }
-                            }
-                        },
-                    )
+        }
+    }
+
+    MochiLazyLargeTitleScaffold(title = "应用与表盘", navigationIcon = { NextBackIcon() }) {
+        mochiListSection(key = "tabs") {
+            row("refresh") {
+                MochiButton(onClick = { loadAll() }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Text(if (busy) "处理中…" else "刷新列表")
                 }
             }
-        
-            row("wfs_note") { MochiListRow(title = "提示", subtitle = (error.ifEmpty { null }).toString()) }}
-        mochiListSection(key = "apps") {
-            for (a in apps) {
-                row("app_" + a.packageName) {
-                    MochiListRow(
-                        title = a.appName.ifEmpty { a.packageName },
-                        subtitle = "${a.packageName} · v${a.versionCode}",
-                        trailing = { ui.feice.mochi.basic.Text(if (a.canRemove) "卸载" else "") },
-                        onClick = {
-                            val s = entry?.session ?: return@MochiListRow
-                            if (!a.canRemove) return@MochiListRow
-                            doAction {
-                                val ok = s.uninstallQuickApp(a.packageName)
-                                if (ok) "已卸载 ${a.appName.ifEmpty { a.packageName }}" else "卸载失败"
-                            }
-                        },
-                    )
+            row("cats") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    val labels = listOf("表盘", "应用", "模块")
+                    for ((idx, label) in labels.withIndex()) {
+                        MochiButton(
+                            onClick = { category = idx },
+                            modifier = Modifier.fillMaxWidth().padding(top = if (idx == 0) 0.dp else 6.dp),
+                            enabled = category != idx,
+                        ) { Text(label) }
+                    }
+                }
+            }
+        }
+        if (category == 0) {
+            mochiListSection(key = "wfs") {
+                for (w in watchfaces) {
+                    row("wf_" + w.id) {
+                        MochiListRow(
+                            title = if (w.name.isNullOrEmpty()) w.id else w.name,
+                            subtitle = "ID: ${w.id} · v${w.versionCode}",
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActionButton(
+                                        label = if (w.current) "当前" else "切换",
+                                        onClick = {
+                                            if (w.current) {
+                                                toast(context, "已是当前表盘")
+                                            } else {
+                                                val s = session ?: return@ActionButton
+                                                doAction { s.setWatchface(w.id) }
+                                            }
+                                        },
+                                    )
+                                    if (w.canRemove) {
+                                        androidx.compose.foundation.layout.Spacer(Modifier.padding(horizontal = 3.dp))
+                                        ActionButton(
+                                            label = "删除", danger = true,
+                                            onClick = {
+                                                val s = session ?: return@ActionButton
+                                                doAction { s.removeWatchface(w.id, 8000) }
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        } else if (category == 1) {
+            mochiListSection(key = "apps") {
+                for (a in apps) {
+                    row("app_" + a.packageName) {
+                        MochiListRow(
+                            title = if (a.appName.isNullOrEmpty()) a.packageName else a.appName,
+                            subtitle = a.packageName,
+                            trailing = {
+                                if (a.canRemove) {
+                                    ActionButton(
+                                        label = "卸载", danger = true,
+                                        onClick = {
+                                            val s = session ?: return@ActionButton
+                                            doAction { s.uninstallQuickApp(a.packageName) }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            mochiListSection(key = "modules") {
+                val mods = modules
+                if (mods == null) {
+                    row("unsupported") { MochiListRow(title = "设备不支持 Canopus 模块") }
+                } else {
+                    for (m in mods) {
+                        row("mod_" + m.moduleId) {
+                            val enabled = m.isEnabled()
+                            MochiListRow(
+                                title = m.moduleId,
+                                subtitle = "${m.version} · ${if (enabled) "已启用" else "已停用"}",
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActionButton(
+                                            label = if (enabled) "停用" else "启用",
+                                            onClick = {
+                                                val s = session ?: return@ActionButton
+                                                doAction { s.setModuleEnabled(m.moduleId, !enabled, 10000); true }
+                                            },
+                                        )
+                                        androidx.compose.foundation.layout.Spacer(Modifier.padding(horizontal = 3.dp))
+                                        ActionButton(
+                                            label = "卸载", danger = true,
+                                            onClick = {
+                                                val s = session ?: return@ActionButton
+                                                doAction { s.removeModule(m.moduleId, 10000); true }
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -462,19 +604,18 @@ fun LogsPage() {
     val logRev = NextLinkManager.logRev
     var showFile by remember { mutableStateOf(false) }
 
-    MochiLazyLargeTitleScaffold(title = "运行日志") {
+    MochiLazyLargeTitleScaffold(title = "运行日志", navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "live") {
             row("live") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     val lines = NextLinkManager.logsSnapshot()
                     for (l in lines.takeLast(60)) {
-                        ui.feice.mochi.basic.Text(l, modifier = Modifier.padding(vertical = 1.dp))
+                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
                     }
-                    if (lines.isEmpty()) ui.feice.mochi.basic.Text("暂无日志")
+                    if (lines.isEmpty()) Text("暂无日志")
                 }
             }
-        
-            row("live_note") { MochiListRow(title = "提示", subtitle = (cn.b4qaq.simplefetchdroid.util.BandLogger.file(context).absolutePath).toString()) }}
+        }
         mochiListSection(key = "file") {
             row("load") {
                 MochiListRow(
@@ -487,7 +628,7 @@ fun LogsPage() {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
                         for (l in content.lines().takeLast(200)) {
-                            ui.feice.mochi.basic.Text(l.ifEmpty { " " }, modifier = Modifier.padding(vertical = 1.dp))
+                            Text(l.ifEmpty { " " }, modifier = Modifier.padding(vertical = 1.dp))
                         }
                     }
                 }

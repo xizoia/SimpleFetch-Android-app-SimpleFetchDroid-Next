@@ -12,8 +12,8 @@ android {
         applicationId = "cn.b4qaq.simplefetchdroid.next"
         minSdk = 24
         targetSdk = 36
-        versionCode = 222
-        versionName = "1.5.215-sfnext-full"
+        versionCode = 223
+        versionName = "1.5.216-sfnext-full"
     }
 
     buildTypes {

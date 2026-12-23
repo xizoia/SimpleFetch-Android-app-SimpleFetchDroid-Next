@@ -1,33 +1,49 @@
 package cn.b4qaq.simplefetchdroid.ui.compose.pages
 
 import android.annotation.SuppressLint
-import android.view.ViewGroup
+import android.content.Intent
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.AccountPage
+import cn.b4qaq.simplefetchdroid.ui.EclipseSyncActivity
+import cn.b4qaq.simplefetchdroid.ui.EternalSyncActivity
+import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
+import ui.feice.mochi.theme.darkColorScheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,8 +53,6 @@ import java.util.Locale
 @Composable
 fun RequestsLogsPage() {
     val context = LocalContext.current
-    val logRev = NextLinkManager.logRev
-    val rev = NextLinkManager.rev
     var mode by remember { mutableIntStateOf(0) } // 0=请求 1=日志
     var reqFilter by remember { mutableIntStateOf(0) } // 0=全部 1=成功 2=失败
     var showFile by remember { mutableStateOf(false) }
@@ -47,16 +61,8 @@ fun RequestsLogsPage() {
         mochiListSection(key = "switch") {
             row("mode") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    MochiButton(
-                        onClick = { mode = 0 },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = mode != 0,
-                    ) { Text("请求") }
-                    MochiButton(
-                        onClick = { mode = 1 },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        enabled = mode != 1,
-                    ) { Text("日志") }
+                    MochiButton(onClick = { mode = 0 }, modifier = Modifier.fillMaxWidth(), enabled = mode != 0) { Text("请求") }
+                    MochiButton(onClick = { mode = 1 }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), enabled = mode != 1) { Text("日志") }
                 }
             }
         }
@@ -138,9 +144,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
                 if (lines.isEmpty()) Text("暂无日志")
             }
         }
-        row("live_note") {
-            MochiListRow(title = "日志文件", subtitle = cn.b4qaq.simplefetchdroid.util.BandLogger.file(context).absolutePath)
-        }
     }
     mochiListSection(key = "file") {
         row("load") {
@@ -169,80 +172,124 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
     }
 }
 
-// ==================== Tab 2：账号 ====================
+// ==================== Tab 2：账号（全屏内置浏览器，URL 变化实时刷新） ====================
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AccountTabPage() {
     val context = LocalContext.current
-    var current by remember { mutableStateOf(AccountPage.ACCOUNT_URL) }
-    val webHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp - 260.dp
+    var currentUrl by remember { mutableStateOf(AccountPage.ACCOUNT_URL) }
+    var loading by remember { mutableStateOf(true) }
+    var progress by remember { mutableIntStateOf(0) }
+    var webRef by remember { mutableStateOf<WebView?>(null) }
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: darkColorScheme(Color(0xFF3D7DFE))
 
-    MochiLazyLargeTitleScaffold(title = "账号") {
-        mochiListSection(key = "account") {
-            row("home") {
-                MochiListRow(
-                    title = "返回账号首页",
-                    subtitle = AccountPage.ACCOUNT_URL,
-                    chevron = true,
-                    onClick = { current = AccountPage.ACCOUNT_URL },
+    BackHandler {
+        if (webRef?.canGoBack() == true) webRef?.goBack()
+        else NextNav.select(0)
+    }
+
+    Box(Modifier.fillMaxSize().background(scheme.surface)) {
+        Column(Modifier.fillMaxSize()) {
+            // 顶栏：主页 / 实时网址 / 隐藏底栏 / 刷新（对应 SF 账号页顶栏）
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NextBackButton(onClick = { webRef?.loadUrl(AccountPage.ACCOUNT_URL) })
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Text("账号", color = scheme.onSurface)
+                    Text(currentUrl, color = scheme.onSurfaceVariant, maxLines = 1)
+                }
+                MochiSwitch(
+                    checked = NextNav.hideBottomBar,
+                    onCheckedChange = { NextNav.hideBottomBar = it },
                 )
+                Spacer(Modifier.width(6.dp))
+                MochiButton(onClick = { webRef?.reload() }) { Text("刷新") }
             }
-        }
-        mochiListSection(key = "web") {
-            row("content") {
-                AndroidView(
-                    factory = {
-                        WebView(it).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                (webHeight.value * resources.displayMetrics.density).toInt(),
-                            )
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            webViewClient = WebViewClient()
-                            loadUrl(current)
+            if (loading) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(scheme.surfaceContainer)) {
+                    Box(Modifier.fillMaxWidth(progress / 100f).height(2.dp).background(scheme.primary))
+                }
+            }
+            AndroidView(
+                factory = {
+                    WebView(it).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        webViewClient = object : WebViewClient() {
+                            @Deprecated("Deprecated in Java")
+                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
+                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                currentUrl = url
+                                loading = true
+                                progress = 0
+                            }
+                            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                currentUrl = url
+                            }
+                            override fun onPageFinished(view: WebView, url: String) {
+                                currentUrl = url
+                                loading = false
+                            }
+                            override fun onReceivedError(
+                                view: WebView, errorCode: Int, description: String?, failingUrl: String
+                            ) {
+                                loading = false
+                                Toast.makeText(context, "网页加载失败", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                    },
-                    update = { if (it.url != current) it.loadUrl(current) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
-            }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                progress = newProgress
+                            }
+                        }
+                        loadUrl(AccountPage.ACCOUNT_URL)
+                    }
+                },
+                update = { webRef = it },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
         }
     }
 }
 
-// ==================== 设备上应用同步器选择页（与 SF 同步器弹窗一致） ====================
+// ==================== 设备上应用同步器选择页（与 SF 1.5.213 同步器弹窗一致） ====================
 
 @Composable
 fun SyncerPickerPage() {
     val context = LocalContext.current
-    val p = NextLinkManager.prefs()
-    val dev = p.isDeveloperModeEnabled
+    val dev = NextLinkManager.prefs().isDeveloperModeEnabled
 
-    MochiLazyLargeTitleScaffold(title = "设备上应用同步器") {
+    MochiLazyLargeTitleScaffold(
+        title = "设备上应用同步器",
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
         mochiListSection(key = "syncers") {
             row("eclipse") {
                 MochiListRow(
                     title = "Eclipse 同步器",
-                    subtitle = "连接设备上的 Eclipse 快应用",
+                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EclipseClient.PKG,
                     chevron = true,
-                    onClick = { NextNav.push(Screen.Eclipse) },
+                    onClick = { context.startActivity(Intent(context, EclipseSyncActivity::class.java)) },
                 )
             }
             row("eternal") {
                 MochiListRow(
                     title = "Eternal 天气同步器",
-                    subtitle = "连接设备上的 Eternal 天气快应用",
+                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EternalClient.PKG,
                     chevron = true,
-                    onClick = { NextNav.push(Screen.Eternal) },
+                    onClick = { context.startActivity(Intent(context, EternalSyncActivity::class.java)) },
                 )
             }
             if (dev) {
                 row("filedrop") {
                     MochiListRow(
                         title = "文件投送（file_drop）",
-                        subtitle = "开发者模式 · 向手环发送文件",
+                        subtitle = cn.b4qaq.simplefetchdroid.canopus.FileDropClient.MODULE_ID,
                         chevron = true,
                         onClick = { NextNav.push(Screen.FileDrop) },
                     )
@@ -250,19 +297,11 @@ fun SyncerPickerPage() {
                 row("wsbridge") {
                     MochiListRow(
                         title = "WS 消息上屏（ws_bridge）",
-                        subtitle = "开发者模式 · WebSocket 转发到手环显示",
+                        subtitle = cn.b4qaq.simplefetchdroid.canopus.WsBridgeClient.MODULE_ID,
                         chevron = true,
                         onClick = { NextNav.push(Screen.WsBridge) },
                     )
                 }
-            }
-        }
-        mochiListSection(key = "hint") {
-            row("hint") {
-                MochiListRow(
-                    title = "提示",
-                    subtitle = "若列表中的同步器无法连接，请先连接手环并打开对应的同步器快应用",
-                )
             }
         }
     }

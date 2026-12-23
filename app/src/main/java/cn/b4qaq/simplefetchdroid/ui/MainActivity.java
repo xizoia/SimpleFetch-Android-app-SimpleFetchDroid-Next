@@ -284,52 +284,69 @@ public class MainActivity extends BaseActivity implements
     /** 本次断开是否为用户主动操作（主动断开不触发自动重连）。 */
     private boolean userDisconnecting = false;
 
-    /** 供保活服务自检：会话是否仍存活。 */
+    /** 供保活服务自检：会话是否仍存活（主线优先，回退 SF Next 会话）。 */
     public static DeviceSession getStaticSession() {
-        return sSession;
+        return sSession != null ? sSession
+                : cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.sessionFor(null);
     }
 
     /** 供保活服务读取请求统计与连接设备名，刷新通知栏。 */
     public static SfBridge getStaticBridge() {
-        return sBridge;
+        return sBridge != null ? sBridge
+                : cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.bridgeFor(null);
     }
 
     public static String getStaticName() {
-        return sConnectedName;
+        return sConnectedName != null && !sConnectedName.isEmpty() ? sConnectedName
+                : cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.nameFor(null);
     }
 
     /** 当前连接设备的 MAC 地址（设备信息页展示用）。 */
     public static String getStaticMac() {
-        return sConnectedMac == null ? "" : sConnectedMac;
+        if (sConnectedMac != null && !sConnectedMac.isEmpty()) return sConnectedMac;
+        cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.Entry ne =
+                cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.INSTANCE.entryFor(
+                        cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.INSTANCE.getActiveMac());
+        return ne == null ? "" : ne.getMac();
     }
 
     // ========== 多设备静态访问（v1.5.151）==========
     /** 按 MAC 取会话（安装/指令路由用）；传空则返回当前活动设备会话。 */
     public static DeviceSession getStaticSessionFor(String mac) {
-        if (mac == null || mac.isEmpty()) return sSession;
+        if (mac == null || mac.isEmpty()) return getStaticSession();
         DeviceEntry e = sDevices.get(mac);
-        return e != null ? e.session : null;
+        if (e != null) return e.session;
+        return cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.sessionFor(mac);
     }
 
     public static SfBridge getStaticBridgeFor(String mac) {
-        if (mac == null || mac.isEmpty()) return sBridge;
+        if (mac == null || mac.isEmpty()) return getStaticBridge();
         DeviceEntry e = sDevices.get(mac);
-        return e != null ? e.bridge : null;
+        if (e != null) return e.bridge;
+        return cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.bridgeFor(mac);
     }
 
     public static String getStaticNameFor(String mac) {
-        if (mac == null || mac.isEmpty()) return sConnectedName;
+        if (mac == null || mac.isEmpty()) return getStaticName();
         DeviceEntry e = sDevices.get(mac);
-        return e != null ? e.name : null;
+        if (e != null) return e.name;
+        return cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.nameFor(mac);
     }
 
-    /** 已连接（认证成功）设备的快照，供安装/切换/指令选择目标。 */
+    /** 已连接（认证成功）设备的快照，供安装/切换/指令选择目标（含 SF Next 会话）。 */
     public static java.util.List<DeviceEntry> getConnectedEntries() {
         java.util.List<DeviceEntry> out = new java.util.ArrayList<>();
         synchronized (sDevices) {
             for (DeviceEntry e : sDevices.values()) {
                 if (e.session != null && e.session.isAuthed()) out.add(e);
             }
+        }
+        for (cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.Entry ne
+                : cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager.INSTANCE.entriesList()) {
+            if (ne == null || ne.getSession() == null || !ne.getSession().isAuthed()) continue;
+            boolean exists = false;
+            for (DeviceEntry e : out) if (e.mac.equals(ne.getMac())) { exists = true; break; }
+            if (!exists) out.add(new DeviceEntry(ne.getMac(), null, ne.getSession(), ne.getBridge(), ne.getName()));
         }
         return out;
     }

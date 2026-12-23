@@ -47,10 +47,9 @@ import androidx.compose.foundation.layout.systemBars
 import cn.b4qaq.simplefetchdroid.BuildConfig
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountTabPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.AppBridgePage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.DevicesPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.DeviceInfoPage
-import cn.b4qaq.simplefetchdroid.ui.compose.pages.EclipsePage
-import cn.b4qaq.simplefetchdroid.ui.compose.pages.EternalPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.FileDropPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.InstallPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.LogsPage
@@ -82,13 +81,12 @@ sealed interface Screen {
     data object Devices : Screen
     data object DeviceInfo : Screen
     data object Manage : Screen
+    data object AppBridge : Screen
     data object Install : Screen
     data object SyncerPicker : Screen
     data object FileDrop : Screen
     data object WsBridge : Screen
     data object NotifSync : Screen
-    data object Eclipse : Screen
-    data object Eternal : Screen
     data object Logs : Screen
     data class Web(val url: String, val title: String) : Screen
 }
@@ -102,6 +100,8 @@ enum class NextTab(val label: String) {
 object NextNav {
     val tabStacks = List(NextTab.entries.size) { mutableStateListOf<Screen>() }
     var tab by mutableIntStateOf(0)
+    /** 账号页「隐藏底栏」开关，切出账号 Tab 时自动恢复。 */
+    var hideBottomBar by mutableStateOf(false)
 
     /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
     var themeController by mutableStateOf<ThemeController?>(null)
@@ -118,7 +118,10 @@ object NextNav {
     }
 
     fun select(i: Int) {
-        if (i in NextTab.entries.indices) tab = i
+        if (i in NextTab.entries.indices) {
+            tab = i
+            if (i != NextTab.ACCOUNT.ordinal) hideBottomBar = false
+        }
     }
 
     fun push(s: Screen) { tabStacks[tab].add(s) }
@@ -135,6 +138,7 @@ object NextNav {
 
     fun reset() {
         tab = 0
+        hideBottomBar = false
         for (st in tabStacks) st.clear()
     }
 }
@@ -183,12 +187,13 @@ private fun AppRoot() {
     val tab = NextNav.tab
     val screen = NextNav.current()
     val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
+    val showBottomBar = !NextNav.hideBottomBar
 
     BackHandler(enabled = NextNav.hasSubPage()) { NextNav.onBack() }
 
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().padding(bottom = 72.dp + bottomInset),
+            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 72.dp + bottomInset else bottomInset),
         ) {
             when (screen) {
                 Screen.Home -> HomeScreen(activity, rev, logRev)
@@ -198,23 +203,24 @@ private fun AppRoot() {
                 Screen.Devices -> DevicesPage(activity)
                 Screen.DeviceInfo -> DeviceInfoPage()
                 Screen.Manage -> ManagePage()
+                Screen.AppBridge -> AppBridgePage()
                 Screen.Install -> InstallPage()
                 Screen.SyncerPicker -> SyncerPickerPage()
                 Screen.FileDrop -> FileDropPage()
                 Screen.WsBridge -> WsBridgePage()
                 Screen.NotifSync -> NotificationSyncPage()
-                Screen.Eclipse -> EclipsePage()
-                Screen.Eternal -> EternalPage()
                 Screen.Logs -> LogsPage()
                 is Screen.Web -> WebShellPage(screen.title, screen.url)
             }
         }
-        NextBottomTabBar(
-            selected = tab,
-            onSelect = { NextNav.select(it) },
-            modifier = Modifier.align(Alignment.BottomCenter),
-            bottomInset = bottomInset,
-        )
+        if (showBottomBar) {
+            NextBottomTabBar(
+                selected = tab,
+                onSelect = { NextNav.select(it) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+                bottomInset = bottomInset,
+            )
+        }
     }
 }
 
@@ -354,8 +360,13 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
 
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
 
-    MochiLazyLargeTitleScaffold(title = "SF Next") {
-        // 顶部状态与统计 + 设备日志入口
+    MochiLazyLargeTitleScaffold(
+        title = "SF Next",
+        actions = {
+            MochiButton(onClick = { NextNav.push(Screen.Logs) }) { Text("设备日志") }
+        },
+    ) {
+        // 顶部状态与统计
         mochiListSection(key = "top") {
             row("status") {
                 MochiListRow(
@@ -367,9 +378,6 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                     subtitle = "总请求 %d · 成功 %d · 失败 %d".format(
                         stats.getOrElse(0) { 0L }, stats.getOrElse(1) { 0L }, stats.getOrElse(2) { 0L }
                     ),
-                    trailing = {
-                        MochiButton(onClick = { NextNav.push(Screen.Logs) }) { Text("设备日志") }
-                    },
                 )
             }
         }
@@ -509,7 +517,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                     title = "应用桥接",
                     subtitle = "查看并桥接设备上的快应用",
                     chevron = true,
-                    onClick = { if (authed) NextNav.push(Screen.Manage) else toast("尚未连接设备") },
+                    onClick = { if (authed) NextNav.push(Screen.AppBridge) else toast("尚未连接设备") },
                 )
             }
             row("device_syncer") {

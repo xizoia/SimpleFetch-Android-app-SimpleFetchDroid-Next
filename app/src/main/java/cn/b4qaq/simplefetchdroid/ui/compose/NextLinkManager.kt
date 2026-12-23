@@ -98,6 +98,16 @@ object NextLinkManager {
 
     fun entryFor(mac: String): Entry? = synchronized(entries) { entries[mac] }
 
+    /** 供旧版同步器 Activity / 服务按 MAC 查询会话。 */
+    @JvmStatic fun sessionFor(mac: String?): DeviceSession? =
+        if (mac.isNullOrEmpty()) activeSession() else entryFor(mac)?.session
+
+    @JvmStatic fun bridgeFor(mac: String?): SfBridge? =
+        if (mac.isNullOrEmpty()) activeBridge() else entryFor(mac)?.bridge
+
+    @JvmStatic fun nameFor(mac: String?): String =
+        if (mac.isNullOrEmpty()) activeName() else (entryFor(mac)?.name ?: "")
+
     /** 任意已认证会话（按活动设备优先）。 */
     fun activeSession(): DeviceSession? {
         val a = entryFor(activeMac)

@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
+import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextMainActivity
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
@@ -64,7 +65,10 @@ fun DevicesPage(activity: NextMainActivity) {
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "连接设备") {
+    MochiLazyLargeTitleScaffold(
+        title = "连接设备",
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
         mochiListSection(key = "scan") {
             row("all") {
                 MochiListRow(
@@ -86,8 +90,7 @@ fun DevicesPage(activity: NextMainActivity) {
                     },
                 )
             }
-        
-            row("scan_note") { MochiListRow(title = "提示", subtitle = (NextLinkManager.scanError.ifEmpty { null }).toString()) }}
+        }
 
         // 已连接条目
         val entries = NextLinkManager.entriesList()
@@ -114,25 +117,47 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
 
-        // 已保存 AuthKey 的设备（可能不在广播范围内）
+        // 已配对设备：合并「系统蓝牙已配对」与「应用已保存 AuthKey」，按 MAC 去重（与 SF 1.5.213 一致）
         val p = NextLinkManager.prefs()
-        val savedMacs = p.savedDeviceMacs
-        if (savedMacs.isNotEmpty()) {
-            mochiListSection(key = "saved") {
-                for (mac in savedMacs) {
-                    if (entries.any { it.mac == mac }) continue
-                    val nm = p.getDeviceName(mac).ifEmpty { mac }
-                    row("s_$mac") {
-                        MochiListRow(
-                            title = nm,
-                            subtitle = "$mac · 已保存 AuthKey",
-                            trailing = { ui.feice.mochi.basic.Text("未连接") },
-                            onClick = {
-                                val dev = NextLinkManager.getRemoteDevice(mac)
-                                if (dev != null) connectOrAsk(dev, nm)
-                            },
-                        )
-                    }
+        val bonded = NextLinkManager.bondedDevices()
+        val bondedMap = LinkedHashMap<String, BluetoothDevice>()
+        for (d in bonded) {
+            val addr = d.address ?: continue
+            bondedMap[addr] = d
+        }
+        val merged = LinkedHashSet<String>().apply {
+            addAll(bondedMap.keys)
+            addAll(p.savedDeviceMacs)
+        }
+        val sortedMacs = merged.sortedWith(compareBy<String> { !p.getAuthKey(it).isNullOrEmpty() }
+            .thenBy { !bondedMap.containsKey(it) }.thenBy { it })
+        val pairedVisible = sortedMacs.filter { mac ->
+            val dev = bondedMap[mac] ?: NextLinkManager.getRemoteDevice(mac) ?: return@filter false
+            val btName = try { dev.name } catch (_: Exception) { null }
+            val nm = if (!btName.isNullOrEmpty()) btName
+                    else p.getDeviceName(mac).ifEmpty { mac }
+            scanAll || p.getAuthKey(mac).isNotEmpty() ||
+                    nm.lowercase().contains("xiaomi") || nm.lowercase().contains("redmi")
+        }
+        mochiListSection(key = "paired") {
+            for (mac in pairedVisible) {
+                val dev = bondedMap[mac] ?: NextLinkManager.getRemoteDevice(mac) ?: continue
+                val btName = try { dev.name } catch (_: Exception) { null }
+                val nm = if (!btName.isNullOrEmpty()) btName
+                        else p.getDeviceName(mac).ifEmpty { mac }
+                val saved = p.getAuthKey(mac).isNotEmpty()
+                val isBonded = bondedMap.containsKey(mac)
+                val subs = ArrayList<String>()
+                subs.add(mac)
+                if (isBonded) subs.add("系统已配对")
+                if (saved) subs.add("已保存 AuthKey")
+                row("p_$mac") {
+                    MochiListRow(
+                        title = nm,
+                        subtitle = subs.joinToString(" · "),
+                        trailing = { ui.feice.mochi.basic.Text(if (entries.any { it.mac == mac }) "已连接" else "连接") },
+                        onClick = { connectOrAsk(dev, nm) },
+                    )
                 }
             }
         }
@@ -151,8 +176,7 @@ fun DevicesPage(activity: NextMainActivity) {
                     )
                 }
             }
-        
-            row("nearby_note") { MochiListRow(title = "提示", subtitle = (if (found.isEmpty() && NextLinkManager.scanning) "正在扫描，请将手环切换到「连接新手机（可被附近设备扫描）」状态…" else null).toString()) }}
+        }
 
         // AuthKey 录入表单
         if (selectedMac.isNotEmpty()) {
@@ -188,10 +212,9 @@ fun DevicesPage(activity: NextMainActivity) {
                         }
                     }
                 }
-            
-            row("authkey_note") { MochiListRow(title = "提示", subtitle = ("AuthKey 为 32 位十六进制字符串（0x 前缀可省略）").toString()) }}
         }
     }
+}
 }
 
 // ==================== 设备信息页 ====================
@@ -221,7 +244,10 @@ fun DeviceInfoPage() {
 
     fun na(s: String?): String = if (s.isNullOrEmpty()) "—" else s
 
-    MochiLazyLargeTitleScaffold(title = "设备信息") {
+    MochiLazyLargeTitleScaffold(
+        title = "设备信息",
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
         mochiListSection(key = "base") {
             row("name") { MochiListRow(title = "名称", trailing = { ui.feice.mochi.basic.Text(NextLinkManager.activeName().ifEmpty { "—" }) }) }
             row("mac") { MochiListRow(title = "地址", trailing = { ui.feice.mochi.basic.Text(entry?.mac ?: "—") }) }
@@ -239,8 +265,7 @@ fun DeviceInfoPage() {
                     MochiListRow(title = "存储空间", trailing = { ui.feice.mochi.basic.Text("$usedMb MB / $totalMb MB") })
                 }
             }
-        
-            row("base_note") { MochiListRow(title = "提示", subtitle = (error.ifEmpty { null }).toString()) }}
+        }
     }
 }
 
@@ -253,7 +278,10 @@ fun WebShellPage(title: String, url: String) {
     var current by remember { mutableStateOf(url) }
     val isAuthKeyTutorial = title.contains("AuthKey")
 
-    MochiLazyLargeTitleScaffold(title = title) {
+    MochiLazyLargeTitleScaffold(
+        title = title,
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
         mochiListSection(key = "web") {
             row("content") {
                 AndroidView(

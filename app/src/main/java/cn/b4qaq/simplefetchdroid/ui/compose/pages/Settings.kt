@@ -4,7 +4,10 @@ import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,9 +21,12 @@ import androidx.compose.ui.unit.dp
 import cn.b4qaq.simplefetchdroid.service.KeepAliveService
 import cn.b4qaq.simplefetchdroid.store.Prefs
 import cn.b4qaq.simplefetchdroid.ui.MainActivity
+import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
+import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import cn.b4qaq.simplefetchdroid.ui.compose.NextTheme
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
@@ -43,16 +49,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.toggleRow(
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.valueRow(
-    key: String, title: String, value: String, onClick: () -> Unit, footer: String? = null,
+    key: String, title: String, value: String, onClick: () -> Unit,
 ) {
     mochiListSection(key = key) {
         row(key) {
             MochiListRow(title = title, trailing = { Text(value) }, onClick = onClick)
-        }
-        if (footer != null) {
-            row(key + "_note") {
-                MochiListRow(title = title + " · 说明", subtitle = footer)
-            }
         }
     }
 }
@@ -66,9 +67,12 @@ fun SettingsNextPage() {
     var transport by remember { mutableStateOf(p.transportMode) }
     var concurrent by remember { mutableStateOf(MainActivity.isConcurrent()) }
     var autoReconnect by remember { mutableStateOf(p.isAutoReconnectEnabled) }
+    var reconnectDelayText by remember { mutableStateOf(p.reconnectDelaySeconds.toString()) }
+    var reconnectMaxText by remember { mutableStateOf(p.reconnectMax.toString()) }
+    var autoBridge by remember { mutableStateOf(p.isAutoBridgeRecentEnabled) }
+    var sendDelayText by remember { mutableStateOf(p.installSendDelayMs.toString()) }
     var reconnectDelay by remember { mutableStateOf(p.reconnectDelaySeconds) }
     var reconnectMax by remember { mutableStateOf(p.reconnectMax) }
-    var autoBridge by remember { mutableStateOf(p.isAutoBridgeRecentEnabled) }
     var sendDelay by remember { mutableStateOf(p.installSendDelayMs) }
     var devUnlocked by remember { mutableStateOf(p.isDeveloperModeUnlocked) }
     var devEnabled by remember { mutableStateOf(p.isDeveloperModeEnabled) }
@@ -76,6 +80,21 @@ fun SettingsNextPage() {
     var rev by remember { mutableStateOf(0) }
 
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
+
+    /** 与 SF SettingsPage.saveReconnectParams 一致：失焦时夹紧并保存。 */
+    fun saveReconnectParams() {
+        fun clamp(s: String, min: Int, max: Int, fallback: Int): Int =
+            (s.trim().toIntOrNull() ?: fallback).coerceIn(min, max)
+        reconnectDelay = clamp(reconnectDelayText, 1, 600, p.reconnectDelaySeconds)
+        reconnectMax = clamp(reconnectMaxText, 1, 50, p.reconnectMax)
+        sendDelay = clamp(sendDelayText, 0, 500, p.installSendDelayMs)
+        p.reconnectDelaySeconds = reconnectDelay
+        p.reconnectMax = reconnectMax
+        p.installSendDelayMs = sendDelay
+        reconnectDelayText = reconnectDelay.toString()
+        reconnectMaxText = reconnectMax.toString()
+        sendDelayText = sendDelay.toString()
+    }
 
     val stats = p.stats
     val statsText = "总请求 ${stats[0]} · 成功 ${stats[1]} · 失败 ${stats[2]}"
@@ -90,7 +109,6 @@ fun SettingsNextPage() {
                 NextTheme.setSchemeMode(context, next)
                 cn.b4qaq.simplefetchdroid.ui.compose.NextNav.applyTheme(next)
             },
-            footer = "立即生效",
         )
         valueRow(
             key = "transport", title = "连接传输方式",
@@ -99,7 +117,6 @@ fun SettingsNextPage() {
                 transport = when (transport) { "auto" -> "spp"; "spp" -> "ble"; else -> "auto" }
                 p.transportMode = transport
             },
-            footer = "自动：系统已配对的设备优先经典蓝牙 SPP，否则走 BLE 广播",
         )
         toggleRow(
             key = "concurrent", title = "多设备同时连接",
@@ -112,37 +129,58 @@ fun SettingsNextPage() {
             checked = autoReconnect,
             onChange = { autoReconnect = it; p.isAutoReconnectEnabled = it },
         )
-        valueRow(
-            key = "reconn_delay", title = "重连间隔",
-            value = "${reconnectDelay}s",
-            onClick = {
-                reconnectDelay = if (reconnectDelay >= 30) 3 else reconnectDelay + 3
-                p.reconnectDelaySeconds = reconnectDelay
-            },
-        )
-        valueRow(
-            key = "reconn_max", title = "重连次数上限",
-            value = "$reconnectMax",
-            onClick = {
-                reconnectMax = if (reconnectMax >= 30) 3 else reconnectMax + 3
-                p.reconnectMax = reconnectMax
-            },
-        )
+        mochiListSection(key = "reconn_params") {
+            row("reconn_delay") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text("重连间隔（秒）", modifier = Modifier.weight(1f))
+                    MochiTextField(
+                        value = reconnectDelayText,
+                        onValueChange = { reconnectDelayText = it },
+                        placeholder = "1-600",
+                        modifier = Modifier.width(96.dp).onFocusChanged { if (!it.isFocused) saveReconnectParams() },
+                    )
+                }
+            }
+            row("reconn_max") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text("重连次数上限", modifier = Modifier.weight(1f))
+                    MochiTextField(
+                        value = reconnectMaxText,
+                        onValueChange = { reconnectMaxText = it },
+                        placeholder = "1-50",
+                        modifier = Modifier.width(96.dp).onFocusChanged { if (!it.isFocused) saveReconnectParams() },
+                    )
+                }
+            }
+        }
         toggleRow(
             key = "autobridge", title = "自动桥接最近应用",
             subtitle = "快应用上线后自动重新握手",
             checked = autoBridge,
             onChange = { autoBridge = it; p.isAutoBridgeRecentEnabled = it },
         )
-        valueRow(
-            key = "senddelay", title = "安装分片发送延迟",
-            value = "${sendDelay}ms",
-            onClick = {
-                sendDelay = when (sendDelay) { 0 -> 30; 30 -> 60; 60 -> 120; 120 -> 200; else -> 0 }
-                p.installSendDelayMs = sendDelay
-            },
-            footer = "发送太快导致安装失败时，可增加分片间延迟",
-        )
+        mochiListSection(key = "senddelay") {
+            row("senddelay") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text("安装分片发送延迟（毫秒）", modifier = Modifier.weight(1f))
+                    MochiTextField(
+                        value = sendDelayText,
+                        onValueChange = { sendDelayText = it },
+                        placeholder = "0-500",
+                        modifier = Modifier.width(96.dp).onFocusChanged { if (!it.isFocused) saveReconnectParams() },
+                    )
+                }
+            }
+        }
         if (devUnlocked) {
             toggleRow(
                 key = "dev", title = "开发者模式",
@@ -159,7 +197,6 @@ fun SettingsNextPage() {
                     p.isDeveloperModeUnlocked = true
                     toast("开发者模式已解锁")
                 },
-                footer = "点击解锁",
             )
         }
         mochiListSection(key = "about") {
@@ -170,8 +207,7 @@ fun SettingsNextPage() {
                     toast("本次会话统计将随下次断开重新累计")
                 })
             }
-        
-            row("about_note") { MochiListRow(title = "提示", subtitle = ("SF Next · 全 Compose UI（Mochi）").toString()) }}
+        }
     }
 }
 
@@ -206,7 +242,10 @@ fun NotificationSyncPage() {
 
     fun allowed(): MutableSet<String> = p.notificationApps.toMutableSet()
 
-    MochiLazyLargeTitleScaffold(title = "通知同步") {
+    MochiLazyLargeTitleScaffold(
+        title = "通知同步",
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
         toggleRow(
             key = "notif_on", title = "通知同步总开关",
             subtitle = if (enabled && !listenerEnabled) "需先授予通知使用权" else "将白名单应用的通知转发到手环",
@@ -240,8 +279,7 @@ fun NotificationSyncPage() {
                     trailing = { Text(if (NextLinkManager.activeSession()?.isAuthed() == true) "已连接" else "未连接") },
                 )
             }
-        
-            row("listener_note") { MochiListRow(title = "提示", subtitle = ("通知使用权用于读取系统通知；未授权时无法转发").toString()) }}
+        }
         toggleRow(
             key = "showsys", title = "显示系统应用",
             checked = showSystem,
@@ -263,8 +301,7 @@ fun NotificationSyncPage() {
                     )
                 }
             }
-        
-            row("apps_note") { MochiListRow(title = "提示", subtitle = ("开启的应用通知会被转发到手环（${p.notificationApps.size} 个已启用）").toString()) }}
+        }
     }
 }
 
