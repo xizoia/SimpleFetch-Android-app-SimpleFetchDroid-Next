@@ -114,6 +114,8 @@ object NextNav {
     var navOp by mutableIntStateOf(0)
     /** 快速绑定结果页请求账号页 WebView 加载的目标 URL（空表示账号主页）。 */
     var accountTargetUrl by mutableStateOf("")
+    /** 一键绑定 / 前往用户中心绑定流程中，账号页顶栏显示「我已完成」。 */
+    var bindFlowActive by mutableStateOf(false)
 
     /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
     var themeController by mutableStateOf<ThemeController?>(null)
@@ -157,6 +159,7 @@ object NextNav {
         hideBottomBar = false
         navOp = 0
         accountTargetUrl = ""
+        bindFlowActive = false
         for (st in tabStacks) st.clear()
     }
 }
@@ -230,7 +233,7 @@ private fun AppRoot() {
             ) { target ->
                 when (target) {
                     Screen.Home -> HomeScreen(activity, rev, logRev)
-                    Screen.RequestsLogs -> RequestsLogsPage()
+                    Screen.RequestsLogs -> RequestsLogsPage(rev, logRev)
                     Screen.Account -> AccountTabPage()
                     Screen.Settings -> SettingsNextPage()
                     Screen.Devices -> DevicesPage(activity)
@@ -369,19 +372,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
     val battery = entry?.batteryValue ?: -1
     val batteryResolved = entry?.batteryResolved == true
     val batteryQueryBusy = entry?.batteryQueryBusy == true
-    val recentApps = remember(rev, logRev) {
-        val list = ArrayList<String>()
-        try {
-            val reqs = bridge?.getRequests() ?: emptyList<SfBridge.RequestEntry>()
-            for (r in reqs.asReversed()) {
-                if (r.state == SfBridge.RequestEntry.State.SUCCESS && r.pkg != null && r.pkg !in list) {
-                    list.add(r.pkg)
-                    if (list.size >= 4) break
-                }
-            }
-        } catch (_: Exception) {}
-        list
-    }
+    val recentApps = remember(rev, logRev) { NextLinkManager.recentApps() }
 
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
 
@@ -435,13 +426,6 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                             },
                         )
                     }
-                }
-                row("hero_manual") {
-                    MochiListRow(
-                        title = "手动输入 MAC / 管理已保存设备",
-                        chevron = true,
-                        onClick = { NextNav.push(Screen.Devices) },
-                    )
                 }
             } else if (connecting) {
                 row("hero_connecting") {
@@ -525,11 +509,34 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
         }
 
-        // 最近应用（最近 4 个成功桥接的应用）
+        // 最近桥接应用（与主线一致：最多 4 个，点击重新桥接）
         if (recentApps.isNotEmpty()) {
             mochiListSection(key = "recent") {
-                for (pkg in recentApps) {
-                    row("recent_$pkg") { MochiListRow(title = pkg) }
+                row("recent_label") {
+                    Text(
+                        "最近桥接应用",
+                        color = NextNav.themeController?.currentColorScheme()?.onSurfaceVariant
+                            ?: Color(0xFF9AA0A6),
+                        style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                for ((pkg, nm) in recentApps) {
+                    row("recent_$pkg") {
+                        MochiListRow(
+                            title = nm,
+                            subtitle = pkg + "\n● 已成功桥接 · 点击重连",
+                            onClick = {
+                                val b = NextLinkManager.activeBridge()
+                                if (b != null && authed) {
+                                    b.connectApp(pkg)
+                                    toast("正在桥接: $nm")
+                                } else {
+                                    toast("设备未连接，请先连接设备")
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -160,6 +160,9 @@ object NextLinkManager {
 
     fun appendLocalLog(line: String) = log(line)
 
+    /** 主动通知 UI 刷新（清空请求记录等场景）。 */
+    fun notifyChanged() = bump()
+
     // ==================== 扫描 ====================
 
     private fun scanner(): BleClient {
@@ -403,7 +406,10 @@ object NextLinkManager {
     private class NextBridgeListener(val mac: String) : SfBridge.Listener {
         override fun onStatusChanged(pkg: String?, status: SfBridge.Status?) {
             val e = entryFor(mac)
-            if (status == SfBridge.Status.CONNECTED && pkg != null) e?.autoBridgePkgs?.add(pkg)
+            if (status == SfBridge.Status.CONNECTED && pkg != null) {
+                e?.autoBridgePkgs?.add(pkg)
+                saveRecentApp(pkg, e?.apps?.get(pkg)?.appName)
+            }
             if (EclipseClient.PKG == pkg && status != null) EclipseClient.onBridgeStatus(mac, status)
             if (EternalClient.PKG == pkg && status != null) {
                 EternalClient.onBridgeStatus(mac, status)
@@ -414,6 +420,42 @@ object NextLinkManager {
         override fun onStatsChanged() { bump() }
         override fun onLog(line: String?) { line?.let { log(it) } }
         override fun onRequestsChanged() { bump() }
+    }
+
+    /** 桥接成功时记录最近应用（与主线 addRecentApp 一致：置顶去重、最多 4 条、持久化）。 */
+    private fun saveRecentApp(pkg: String, appName: String?) {
+        if (pkg.isEmpty()) return
+        try {
+            val p = prefs()
+            val old = p.recentApps
+            val name = if (appName.isNullOrEmpty()) pkg else appName
+            val keep = ArrayList<org.json.JSONObject>()
+            for (i in 0 until old.length()) {
+                val o = old.getJSONObject(i)
+                if (o.optString("pkg", "") != pkg) keep.add(o)
+            }
+            val next = org.json.JSONArray()
+            val entry = org.json.JSONObject()
+            entry.put("pkg", pkg)
+            entry.put("name", name)
+            next.put(entry)
+            for (i in 0 until minOf(3, keep.size)) next.put(keep[i])
+            p.saveRecentApps(next)
+        } catch (_: Exception) { }
+    }
+
+    /** 最近成功桥接的应用（最多 4 条，按最近优先）。 */
+    fun recentApps(): List<Pair<String, String>> {
+        val arr = try { prefs().recentApps } catch (_: Exception) { return emptyList() }
+        val out = ArrayList<Pair<String, String>>()
+        for (i in 0 until minOf(4, arr.length())) {
+            val o = arr.optJSONObject(i) ?: continue
+            val pkg = o.optString("pkg", "")
+            if (pkg.isEmpty()) continue
+            val nm = o.optString("name", pkg)
+            out.add(pkg to (if (nm.isEmpty()) pkg else nm))
+        }
+        return out
     }
 
     /** 某台设备断开：SPP 回退 → 自动重连决策 → 清理注册表。 */

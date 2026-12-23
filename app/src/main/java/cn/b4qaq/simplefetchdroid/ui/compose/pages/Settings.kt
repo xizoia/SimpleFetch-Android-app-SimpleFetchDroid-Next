@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -225,7 +226,8 @@ fun NotificationSyncPage() {
     var listenerEnabled by remember { mutableStateOf(false) }
     var pkgList by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var filter by remember { mutableStateOf("") }
-    val rev = NextLinkManager.rev
+    var allowedRev by remember { mutableIntStateOf(0) }
+    val allowedSet = remember(allowedRev) { p.notificationApps.toSet() }
 
     fun refreshListenerState() {
         val raw = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: ""
@@ -312,11 +314,15 @@ fun NotificationSyncPage() {
                     MochiListRow(
                         title = label,
                         subtitle = pkg,
-                        trailing = { MochiSwitch(checked = p.isNotificationAppAllowed(pkg), onCheckedChange = { on ->
-                            val set = allowed()
-                            if (on) set.add(pkg) else set.remove(pkg)
-                            p.notificationApps = set
-                        }) },
+                        trailing = {
+                            MochiSwitch(checked = allowedSet.contains(pkg), onCheckedChange = { on ->
+                                val set = allowed()
+                                if (on) set.add(pkg) else set.remove(pkg)
+                                p.notificationApps = set
+                                // 立即触发重组，避免 MochiSwitch 显示状态回弹（重进才更新）
+                                allowedRev++
+                            })
+                        },
                     )
                 }
             }

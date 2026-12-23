@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import cn.b4qaq.simplefetchdroid.R
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.AccountPage
 import cn.b4qaq.simplefetchdroid.ui.EclipseSyncActivity
@@ -55,13 +56,14 @@ import java.util.Locale
 // ==================== Tab 1：请求 & 日志 ====================
 
 @Composable
-fun RequestsLogsPage() {
+fun RequestsLogsPage(rev: Int, logRev: Int) {
     val context = LocalContext.current
-    val rev = NextLinkManager.rev
-    val logRev = NextLinkManager.logRev
     var mode by remember { mutableIntStateOf(0) } // 0=请求 1=日志
     var reqFilter by remember { mutableIntStateOf(0) } // 0=全部 1=成功 2=失败
     var showFile by remember { mutableStateOf(false) }
+    // 以 rev/logRev 为 key 生成快照并作为内容参数传入，保证新请求 / 新日志立即重组刷新
+    val requests = remember(rev) { NextLinkManager.activeBridge()?.getRequests() ?: emptyList() }
+    val logLines = remember(logRev) { NextLinkManager.logsSnapshot() }
 
     MochiLazyLargeTitleScaffold(title = "请求&日志") {
         mochiListSection(key = "switch") {
@@ -81,19 +83,20 @@ fun RequestsLogsPage() {
             }
         }
         if (mode == 0) {
-            RequestsContent(filter = reqFilter, onFilter = { reqFilter = it }, context = context)
+            RequestsContent(requests = requests, filter = reqFilter, onFilter = { reqFilter = it }, context = context)
         } else {
-            LogsContent(showFile = showFile, onShowFile = { showFile = it }, context = context)
+            LogsContent(lines = logLines, showFile = showFile, onShowFile = { showFile = it }, context = context)
         }
     }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.RequestsContent(
+    requests: List<SfBridge.RequestEntry>,
     filter: Int,
     onFilter: (Int) -> Unit,
     context: android.content.Context,
 ) {
-    val entries = NextLinkManager.activeBridge()?.getRequests() ?: emptyList()
+    val entries = requests
     val filtered = entries.filter {
         when (filter) {
             1 -> it.state == SfBridge.RequestEntry.State.SUCCESS
@@ -116,6 +119,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.RequestsContent(
                 title = "清空请求记录",
                 onClick = {
                     NextLinkManager.activeBridge()?.clearRequests()
+                    NextLinkManager.notifyChanged()
                     Toast.makeText(context, "已清空", Toast.LENGTH_SHORT).show()
                 },
             )
@@ -146,6 +150,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.RequestsContent(
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
+    lines: List<String>,
     showFile: Boolean,
     onShowFile: (Boolean) -> Unit,
     context: android.content.Context,
@@ -153,7 +158,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
     mochiListSection(key = "live") {
         row("live") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                val lines = NextLinkManager.logsSnapshot()
                 for (l in lines.takeLast(80)) {
                     Text(l, modifier = Modifier.padding(vertical = 1.dp))
                 }
@@ -194,7 +198,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
 @Composable
 fun AccountTabPage() {
     val context = LocalContext.current
-    var currentUrl by remember { mutableStateOf(AccountPage.ACCOUNT_URL) }
+    // 快速绑定「一键绑定 / 前往用户中心」的目标 URL 在账号页组合时直接作为初始地址加载，
+    // 避免 LaunchedEffect 早于 AndroidView 创建导致 webRef 为 null 而丢失跳转
+    val initialUrl = remember {
+        val pending = NextNav.accountTargetUrl
+        NextNav.accountTargetUrl = ""
+        if (pending.isNotEmpty()) pending else AccountPage.ACCOUNT_URL
+    }
+    var currentUrl by remember { mutableStateOf(initialUrl) }
     var loading by remember { mutableStateOf(true) }
     var progress by remember { mutableIntStateOf(0) }
     var webRef by remember { mutableStateOf<WebView?>(null) }
@@ -204,15 +215,6 @@ fun AccountTabPage() {
     BackHandler {
         if (webRef?.canGoBack() == true) webRef?.goBack()
         else NextNav.select(0)
-    }
-
-    // 快速绑定结果页「前往用户中心进行绑定」直接复用同一 WebView
-    val targetUrl = NextNav.accountTargetUrl
-    LaunchedEffect(targetUrl) {
-        if (targetUrl.isNotEmpty()) {
-            webRef?.loadUrl(targetUrl)
-            NextNav.accountTargetUrl = ""
-        }
     }
 
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
@@ -225,10 +227,22 @@ fun AccountTabPage() {
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NextBackButton(onClick = { webRef?.loadUrl(AccountPage.ACCOUNT_URL) })
+                NextBackButton(onClick = {
+                    NextNav.bindFlowActive = false
+                    webRef?.loadUrl(AccountPage.ACCOUNT_URL)
+                })
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("账号", color = scheme.onSurface)
                     Text(currentUrl, color = scheme.onSurfaceVariant, maxLines = 1)
+                }
+                if (NextNav.bindFlowActive) {
+                    MochiButton(
+                        onClick = {
+                            NextNav.bindFlowActive = false
+                            webRef?.loadUrl(AccountPage.ACCOUNT_URL)
+                        },
+                    ) { Text(context.getString(R.string.bind_web_done)) }
+                    Spacer(Modifier.width(6.dp))
                 }
                 MochiSwitch(
                     checked = NextNav.hideBottomBar,
@@ -275,7 +289,7 @@ fun AccountTabPage() {
                                 progress = newProgress
                             }
                         }
-                        loadUrl(AccountPage.ACCOUNT_URL)
+                        loadUrl(initialUrl)
                     }
                 },
                 update = { webRef = it },

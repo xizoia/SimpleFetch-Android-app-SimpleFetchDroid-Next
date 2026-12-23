@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -501,37 +502,37 @@ fun InstallPage() {
     MochiLazyLargeTitleScaffold(title = context.getString(R.string.install_title), navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(targetState.value) { targetState.value = it }
         mochiListSection(key = "install_actions") {
-            row("pick") {
-                MochiButton(
-                    onClick = { pickFiles.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    enabled = !installing,
-                ) { Text(context.getString(R.string.install_pick_btn)) }
-            }
-            row("start") {
-                MochiButton(
-                    onClick = { startInstall() },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    enabled = !installing && queue.isNotEmpty(),
-                ) { Text(context.getString(R.string.install_start)) }
-            }
-            row("stop") {
-                MochiButton(
-                    onClick = {
-                        stopRequested.set(true)
-                        currentAbort?.set(true)
-                        appendLog("已请求停止安装，正在中断当前分片发送…")
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    enabled = installing,
-                ) { Text(context.getString(R.string.install_stop)) }
-            }
-            row("clear") {
-                MochiButton(
-                    onClick = { queue.clear(); appendLog("已清空队列") },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    enabled = !installing && queue.isNotEmpty(),
-                ) { Text(context.getString(R.string.install_queue_clear)) }
+            // 四个按钮放进同一个 Column 并留出明确间距，避免列表行高与胶囊按钮高度相撞导致视觉重叠
+            row("actions") {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MochiButton(
+                        onClick = { pickFiles.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !installing,
+                    ) { Text(context.getString(R.string.install_pick_btn)) }
+                    MochiButton(
+                        onClick = { startInstall() },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !installing && queue.isNotEmpty(),
+                    ) { Text(context.getString(R.string.install_start)) }
+                    MochiButton(
+                        onClick = {
+                            stopRequested.set(true)
+                            currentAbort?.set(true)
+                            appendLog("已请求停止安装，正在中断当前分片发送…")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = installing,
+                    ) { Text(context.getString(R.string.install_stop)) }
+                    MochiButton(
+                        onClick = { queue.clear(); appendLog("已清空队列") },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !installing && queue.isNotEmpty(),
+                    ) { Text(context.getString(R.string.install_queue_clear)) }
+                }
             }
         }
         mochiListSection(key = "queue") {
@@ -626,19 +627,22 @@ fun AppBridgePage() {
 
     MochiLazyLargeTitleScaffold(title = "应用桥接", navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "search") {
-            row("input") {
-                MochiTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    placeholder = "搜索应用",
-                )
-            }
-            row("refresh") {
-                MochiButton(
-                    onClick = { NextLinkManager.activeSession()?.requestAppList() },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                ) { Text("刷新应用列表") }
+            row("search_box") {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MochiTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "搜索应用",
+                    )
+                    MochiButton(
+                        onClick = { NextLinkManager.activeSession()?.requestAppList() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("刷新应用列表") }
+                }
             }
         }
         mochiListSection(key = "apps") {
@@ -652,6 +656,7 @@ fun AppBridgePage() {
                             title = if (a.appName.isNullOrEmpty()) a.packageName else a.appName,
                             subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + a.packageName,
                             trailing = {
+                                Box(Modifier.padding(start = 8.dp)) {
                                 ActionButton(
                                     label = when (status) {
                                         SfBridge.Status.CONNECTED -> context.getString(R.string.disconnect)
@@ -676,6 +681,7 @@ fun AppBridgePage() {
                                         }
                                     },
                                 )
+                                }
                             },
                         )
                     }

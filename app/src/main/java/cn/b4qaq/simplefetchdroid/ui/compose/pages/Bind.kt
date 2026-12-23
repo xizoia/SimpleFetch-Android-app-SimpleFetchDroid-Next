@@ -2,6 +2,7 @@ package cn.b4qaq.simplefetchdroid.ui.compose.pages
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -216,6 +217,23 @@ fun BindDialog(onDismiss: () -> Unit) {
         onDispose { stopTasks() }
     }
 
+    /** 一键绑定：与主线 openBindOneKey 一致，拼接 /bind?deviceName=&deviceId=&onlyId= 并在账号 Tab 打开。 */
+    fun openBindOneKey() {
+        if (product == null || deviceId == null || serial == null) {
+            Toast.makeText(context, R.string.bind_onekey_missing, Toast.LENGTH_LONG).show()
+            return
+        }
+        val url = "https://api.b4qaq.cn/bind?deviceName=" + Uri.encode(product) +
+                "&deviceId=" + Uri.encode(deviceId) +
+                "&onlyId=" + Uri.encode(serial)
+        NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_onekey) + url)
+        stopTasks()
+        NextNav.accountTargetUrl = url
+        NextNav.bindFlowActive = true
+        NextNav.select(NextTab.ACCOUNT.ordinal)
+        onDismiss()
+    }
+
     fun copyValue(label: String, value: String?) {
         if (value == null) {
             Toast.makeText(context, R.string.bind_copy_empty, Toast.LENGTH_SHORT).show()
@@ -329,6 +347,10 @@ fun BindDialog(onDismiss: () -> Unit) {
                     )
                     Column(Modifier.padding(top = 12.dp)) {
                         MochiButton(
+                            onClick = { openBindOneKey() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(context.getString(R.string.bind_onekey)) }
+                        MochiButton(
                             onClick = {
                                 val all = listOf(
                                     context.getString(R.string.bind_label_product) to product,
@@ -344,13 +366,14 @@ fun BindDialog(onDismiss: () -> Unit) {
                                     Toast.makeText(context, R.string.bind_copied_all, Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         ) { Text(context.getString(R.string.bind_copy_all)) }
                         MochiButton(
                             onClick = {
                                 stopTasks()
                                 NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_open_user))
                                 NextNav.accountTargetUrl = AccountPage.DEVICES_URL
+                                NextNav.bindFlowActive = true
                                 NextNav.select(NextTab.ACCOUNT.ordinal)
                                 onDismiss()
                             },

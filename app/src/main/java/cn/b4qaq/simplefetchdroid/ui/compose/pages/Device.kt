@@ -2,10 +2,17 @@ package cn.b4qaq.simplefetchdroid.ui.compose.pages
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
-import android.content.ClipData
+import android.net.Uri
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import cn.b4qaq.simplefetchdroid.R
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +62,8 @@ fun DevicesPage(activity: NextMainActivity) {
     var selectedMac by remember { mutableStateOf("") }
     var keyInput by remember { mutableStateOf("") }
     var scanAll by remember { mutableStateOf(NextLinkManager.isScanAll()) }
+    var showManualMac by remember { mutableStateOf(false) }
+    var macInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         activity.requestLinkPermissions()
@@ -107,6 +116,16 @@ fun DevicesPage(activity: NextMainActivity) {
                         else NextLinkManager.startScan()
                     },
                 )
+            }
+            row("manual") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    ui.feice.mochi.basic.Text(
+                        context.getString(R.string.hero_manual_mac_hint),
+                        color = scheme.onSurfaceVariant,
+                        style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                        modifier = Modifier.clickable { macInput = ""; showManualMac = true },
+                    )
+                }
             }
         }
 
@@ -251,6 +270,55 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
     }
+
+    // 手动输入 MAC 对话框（与主线 showManualMacDialog 一致，校验通过后直连）
+    if (showManualMac) {
+        Dialog(onDismissRequest = { showManualMac = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(scheme.surfaceContainer)
+                    .padding(16.dp),
+            ) {
+                ui.feice.mochi.basic.Text(
+                    "手动输入 MAC",
+                    color = scheme.onSurface,
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontSize = 18.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    ),
+                )
+                MochiTextField(
+                    value = macInput,
+                    onValueChange = { macInput = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    placeholder = "AA:BB:CC:DD:EE:FF",
+                )
+                Row(Modifier.padding(top = 14.dp)) {
+                    MochiButton(onClick = { showManualMac = false }) {
+                        ui.feice.mochi.basic.Text("取消")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    MochiButton(onClick = {
+                        val mac = macInput.trim()
+                        if (!mac.matches(Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"))) {
+                            android.widget.Toast.makeText(context, R.string.manual_mac_invalid, android.widget.Toast.LENGTH_LONG).show()
+                            return@MochiButton
+                        }
+                        val dev = NextLinkManager.getRemoteDevice(mac)
+                        if (dev == null) {
+                            android.widget.Toast.makeText(context, "无法获取设备: $mac", android.widget.Toast.LENGTH_SHORT).show()
+                            return@MochiButton
+                        }
+                        showManualMac = false
+                        p.saveDeviceName(mac, mac)
+                        connectOrAsk(dev, mac)
+                    }) { ui.feice.mochi.basic.Text("连接") }
+                }
+            }
+        }
+    }
 }
 
 // ==================== 设备信息页 ====================
@@ -312,6 +380,11 @@ fun DeviceInfoPage() {
 fun WebShellPage(title: String, url: String) {
     val context = LocalContext.current
     var current by remember { mutableStateOf(url) }
+    var filePicker by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        filePicker?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        filePicker = null
+    }
     val isAuthKeyTutorial = title.contains("AuthKey")
 
     MochiLazyLargeTitleScaffold(
@@ -325,11 +398,30 @@ fun WebShellPage(title: String, url: String) {
                         WebView(it).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.allowFileAccess = true
+                            settings.allowContentAccess = true
+                            // 允许 file:// 提取器页读取外部存储选中的文件
+                            settings.allowFileAccessFromFileURLs = true
+                            settings.allowUniversalAccessFromFileURLs = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             webViewClient = WebViewClient()
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onShowFileChooser(
+                                    wv: WebView,
+                                    callback: ValueCallback<Array<Uri>>,
+                                    params: WebChromeClient.FileChooserParams,
+                                ): Boolean {
+                                    filePicker?.onReceiveValue(null)
+                                    filePicker = callback
+                                    pickFile.launch("*/*")
+                                    return true
+                                }
+                            }
                             loadUrl(current)
                         }
                     },
-                    update = { it.loadUrl(current) },
+                    update = { if (it.url != current) it.loadUrl(current) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
             }
