@@ -13,6 +13,8 @@ import cn.b4qaq.simplefetchdroid.ble.BleClient
 import cn.b4qaq.simplefetchdroid.ble.SppClient
 import cn.b4qaq.simplefetchdroid.ble.Transport
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
+import cn.b4qaq.simplefetchdroid.eclipse.EclipseClient
+import cn.b4qaq.simplefetchdroid.eclipse.EternalClient
 import cn.b4qaq.simplefetchdroid.proto.Wear
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.service.KeepAliveService
@@ -47,8 +49,13 @@ object NextLinkManager {
         var autoReconnectTries: Int = 0
         var reconnectGen: Int = 0
         var batteryValue: Int = -1
+        var batteryResolved: Boolean = false
+        var batteryQueryBusy: Boolean = false
+        var batteryQueryGen: Int = 0
         var appListCount: Int = 0
         val apps = LinkedHashMap<String, Wear.AppItem>()
+        /** 本次会话已桥接过的应用（用于「自动桥接最近应用」）。 */
+        val autoBridgePkgs = LinkedHashSet<String>()
     }
 
     /** 扫描结果条目。 */
@@ -78,6 +85,8 @@ object NextLinkManager {
     /** 活动设备 MAC（当前 UI 正在查看的那台）。 */
     var activeMac by mutableStateOf("")
         private set
+    /** 快速绑定流程的互联消息接收者（mac, pkg, text）。 */
+    var onBindMessage: ((String, String?, String?) -> Unit)? = null
 
     private val entries = LinkedHashMap<String, Entry>()
     private val found = LinkedHashMap<String, FoundDevice>()
@@ -191,7 +200,8 @@ object NextLinkManager {
         val s = scanner()
         if (s.isScanning) return true
         scanError = ""
-        val ok = if (scanAllDevices) s.startScanAll() else s.startScan()
+        // 与主线一致：底层始终扫描全部 BLE 广播，UI 层按「显示全部广播」开关过滤
+        val ok = s.startScanAll()
         scanning = ok
         if (ok) log("开始扫描…")
         else scanError = "扫描启动失败（检查蓝牙与定位权限）"
@@ -277,21 +287,42 @@ object NextLinkManager {
     }
 
     private fun shutdownEntry(e: Entry) {
-        if (e.bridge != null) e.bridge.shutdown()
-        if (e.session != null) e.session.disconnect()
-        if (e.transport != null) e.transport.close()
+        e.batteryQueryGen++
+        e.batteryQueryBusy = false
+        e.bridge.shutdown()
+        e.session.disconnect()
+        e.transport.close()
         synchronized(entries) { entries.remove(e.mac) }
         if (e.mac == activeMac) activeMac = ""
         bump()
     }
 
-    /** 断开指定设备（用户主动）。 */
+    /**
+     * 断开指定设备（用户主动或切换保底）：与主线 MainActivity.disconnectDevice 一致，
+     * 同步清理注册表、统计与活动别名，避免仅依赖蓝牙断开回调导致界面仍显示「已连接」。
+     */
     fun disconnect(mac: String, userInitiated: Boolean) {
         val e = entryFor(mac) ?: return
         if (userInitiated) e.userDisconnecting = true
-        log("断开设备: " + e.name)
+        e.autoReconnectActive = false
+        e.reconnectGen++
+        e.batteryQueryGen++
+        e.batteryQueryBusy = false
+        val p = prefs()
+        p.addStats(e.bridge.totalRequests, e.bridge.okRequests, e.bridge.failedRequests)
+        e.bridge.shutdown()
         e.session.disconnect()
-        // onDisconnected 回调会走 onDisconnectedFor 完成清理
+        e.transport.close()
+        synchronized(entries) { entries.remove(mac) }
+        log("断开设备: " + e.name + " (" + mac + ")")
+        if (mac == activeMac) {
+            activeMac = ""
+            synchronized(entries) {
+                for (d in entries.values) if (d.session.isAuthed()) { activeMac = d.mac; break }
+            }
+        }
+        if (!hasOnline()) KeepAliveService.stop(appContext)
+        bump()
     }
 
     /** 断开全部设备。 */
@@ -317,6 +348,8 @@ object NextLinkManager {
                 e.autoReconnectActive = false
                 log("认证成功: " + e.name)
                 if (!MainActivity.isConcurrent() || e.mac == activeMac) e.session.requestAppList()
+                // 与主线认证成功后自动读取电量保持一致（结果缓存到条目，切页不丢失）
+                refreshBattery()
                 KeepAliveService.start(appContext)
             }
             bump()
@@ -339,22 +372,47 @@ object NextLinkManager {
 
         override fun onAppOnline(pkg: String) {
             log("快应用上线: $pkg")
+            val e = entryFor(mac)
+            if (e != null && prefs().isAutoBridgeRecentEnabled()
+                && (e.autoBridgePkgs.contains(pkg) || EternalClient.PKG == pkg)
+                && e.bridge.getStatus(pkg) == SfBridge.Status.DISCONNECTED
+            ) {
+                e.bridge.connectApp(pkg)
+            }
             bump()
         }
 
         override fun onInterconnectMessage(pkg: String?, text: String?) {
-            log("互通消息 [$pkg]: $text")
+            val e = entryFor(mac) ?: return
+            e.bridge.onMessage(pkg, text)
+            // 与主线一致：把设备侧消息路由给同步器协议层，否则 Eclipse/Eternal 无法运行
+            if (EclipseClient.PKG == pkg) EclipseClient.dispatch(mac, text)
+            if (EternalClient.PKG == pkg) EternalClient.dispatch(mac, text)
+            val custom = try {
+                !org.json.JSONObject(text).optString("type", "").startsWith("SF_")
+            } catch (_: Exception) { true }
+            if (custom) log("互通消息 [$pkg]: $text")
+            onBindMessage?.invoke(mac, pkg, text)
         }
 
-        override fun onLog(line: String?) { }
+        override fun onLog(line: String?) { line?.let { log(it) } }
 
         override fun onDisconnected() { onDisconnectedFor(mac) }
     }
 
     private class NextBridgeListener(val mac: String) : SfBridge.Listener {
-        override fun onStatusChanged(pkg: String?, status: SfBridge.Status?) { bump() }
+        override fun onStatusChanged(pkg: String?, status: SfBridge.Status?) {
+            val e = entryFor(mac)
+            if (status == SfBridge.Status.CONNECTED && pkg != null) e?.autoBridgePkgs?.add(pkg)
+            if (EclipseClient.PKG == pkg && status != null) EclipseClient.onBridgeStatus(mac, status)
+            if (EternalClient.PKG == pkg && status != null) {
+                EternalClient.onBridgeStatus(mac, status)
+                if (status == SfBridge.Status.CONNECTED) EternalClient.autoSyncOnAppOpened(appContext, mac)
+            }
+            bump()
+        }
         override fun onStatsChanged() { bump() }
-        override fun onLog(line: String?) { }
+        override fun onLog(line: String?) { line?.let { log(it) } }
         override fun onRequestsChanged() { bump() }
     }
 
@@ -363,6 +421,9 @@ object NextLinkManager {
         val e = entryFor(mac) ?: return
         val p = prefs()
         e.connecting = false
+        e.batteryQueryGen++
+        e.batteryQueryBusy = false
+        e.transport.close()
         val wasActive = mac == activeMac
 
         // auto 模式兜底：BLE 失败自动改走 SPP
@@ -441,13 +502,26 @@ object NextLinkManager {
 
     // ==================== 电量查询（与设备信息页一致：加密 PB System.GetDeviceStatus） ====================
 
-    /** 后台线程查询活动设备电量并缓存到条目。 */
+    /** 后台线程查询活动设备电量并缓存到条目（结果跨页面保持，与主线 requestDeviceInfoFor 一致）。 */
+    @JvmOverloads
     fun refreshBattery(timeoutMs: Long = 8000, onDone: ((Int) -> Unit)? = null) {
         val e = entryFor(activeMac) ?: run { onDone?.invoke(-1); return }
+        if (e.batteryQueryBusy || !e.session.isAuthed()) return
+        e.batteryQueryBusy = true
+        val gen = ++e.batteryQueryGen
+        val mac = e.mac
         Thread {
-            val b = if (e.session.isAuthed()) try { e.session.queryBatteryInfo(timeoutMs) } catch (_: Exception) { -1 } else -1
-            e.batteryValue = b
-            main.post { onDone?.invoke(b); bump() }
+            val b = try { e.session.queryBatteryInfo(timeoutMs) } catch (_: Exception) { -1 }
+            main.post {
+                val cur = entryFor(mac)
+                if (cur !== e || gen != e.batteryQueryGen) return@post
+                e.batteryQueryBusy = false
+                e.batteryValue = b
+                e.batteryResolved = true
+                onDone?.invoke(b)
+                log("设备电量: " + (if (b >= 0) "$b%" else "未知") + " · " + e.name)
+                bump()
+            }
         }.start()
     }
 

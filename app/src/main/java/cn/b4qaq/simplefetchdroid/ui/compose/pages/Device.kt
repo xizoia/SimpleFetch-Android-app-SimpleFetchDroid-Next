@@ -5,11 +5,16 @@ import android.bluetooth.BluetoothDevice
 import android.content.ClipData
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -17,9 +22,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
@@ -31,6 +40,7 @@ import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
+import ui.feice.mochi.theme.darkColorScheme
 
 // ==================== 设备连接页 ====================
 
@@ -39,22 +49,30 @@ import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 fun DevicesPage(activity: NextMainActivity) {
     val context = LocalContext.current
     val rev = NextLinkManager.rev
-    val logRev = NextLinkManager.logRev
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: darkColorScheme(Color(0xFF3D7DFE))
 
     var selectedMac by remember { mutableStateOf("") }
     var keyInput by remember { mutableStateOf("") }
     var scanAll by remember { mutableStateOf(NextLinkManager.isScanAll()) }
-    var bondedCount by remember { mutableIntStateOf(-1) }
 
     LaunchedEffect(Unit) {
         activity.requestLinkPermissions()
-        // 已保存 AuthKey / 已配对设备也进入列表
+        // 与主线 openDevicePanel 一致：进入页面立即清空并启动扫描，扫描结果随 rev 实时刷新
         NextLinkManager.clearFound()
-        bondedCount = 0
+        NextLinkManager.startScan()
+    }
+    DisposableEffect(Unit) {
+        onDispose { NextLinkManager.stopScan() }
     }
 
+    // 以 rev 为 key 读取扫描/配对快照，保证新扫描到的设备立刻出现在列表，无需退出重进
+    val entries = remember(rev) { NextLinkManager.entriesList() }
+    val p = NextLinkManager.prefs()
+    val bonded = remember(rev) { NextLinkManager.bondedDevices() }
+    val found = remember(rev) { NextLinkManager.foundList() }
+
     fun connectOrAsk(dev: BluetoothDevice, name: String) {
-        val p = NextLinkManager.prefs()
         val key = p.getAuthKey(dev.address)
         if (key.isNotEmpty()) {
             NextLinkManager.stopScan()
@@ -93,7 +111,6 @@ fun DevicesPage(activity: NextMainActivity) {
         }
 
         // 已连接条目
-        val entries = NextLinkManager.entriesList()
         if (entries.isNotEmpty()) {
             mochiListSection(key = "online") {
                 for (e in entries) {
@@ -118,8 +135,6 @@ fun DevicesPage(activity: NextMainActivity) {
         }
 
         // 已配对设备：合并「系统蓝牙已配对」与「应用已保存 AuthKey」，按 MAC 去重（与 SF 1.5.213 一致）
-        val p = NextLinkManager.prefs()
-        val bonded = NextLinkManager.bondedDevices()
         val bondedMap = LinkedHashMap<String, BluetoothDevice>()
         for (d in bonded) {
             val addr = d.address ?: continue
@@ -162,10 +177,13 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
 
-        // 附近广播设备
-        val found = NextLinkManager.foundList()
+        // 附近广播设备（与主线一致：默认仅显示 Xiaomi / REDMI 或已保存 AuthKey 的设备）
         mochiListSection(key = "nearby") {
             for (f in found) {
+                if (!scanAll && !f.hasKey &&
+                    !f.name.lowercase().contains("xiaomi") &&
+                    !f.name.lowercase().contains("redmi")
+                ) continue
                 row("f_" + f.device.address) {
                     MochiListRow(
                         title = f.name,
@@ -177,55 +195,73 @@ fun DevicesPage(activity: NextMainActivity) {
                 }
             }
         }
+    }
 
-        // AuthKey 录入表单
-        if (selectedMac.isNotEmpty()) {
-            val nm = p.getDeviceName(selectedMac).ifEmpty { selectedMac }
-            mochiListSection(key = "authkey") {
-                row("auth_name") { MochiListRow(title = "目标设备", trailing = { ui.feice.mochi.basic.Text(nm) }) }
-                row("auth_input") {
-                    MochiTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        placeholder = "输入 AuthKey",
-                    )
-                }
-                row("auth_btns") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        MochiButton(onClick = {
-                            val key = keyInput.trim().replace(Regex("0[xX]"), "")
-                            if (!key.matches(Regex("[0-9a-fA-F]{32}"))) {
-                                android.widget.Toast.makeText(context, "AuthKey 格式错误（需 32 位十六进制）", android.widget.Toast.LENGTH_SHORT).show()
-                                return@MochiButton
-                            }
-                            p.saveAuthKey(selectedMac, key)
-                            val dev = NextLinkManager.getRemoteDevice(selectedMac)
-                            NextLinkManager.stopScan()
-                            if (dev != null) NextLinkManager.connect(dev, key)
-                            selectedMac = ""
-                        }) { ui.feice.mochi.basic.Text("保存并连接") }
-                        Row(Modifier.padding(top = 8.dp)) {
-                            MochiButton(onClick = {
-                                NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
-                            }) { ui.feice.mochi.basic.Text("获取 AuthKey（教程）") }
-                        }
+    // AuthKey 录入：点击设备后以对话框弹出，而不是在页面底部铺开
+    if (selectedMac.isNotEmpty()) {
+        val nm = p.getDeviceName(selectedMac).ifEmpty { selectedMac }
+        Dialog(onDismissRequest = { selectedMac = "" }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(scheme.surfaceContainer)
+                    .padding(16.dp),
+            ) {
+                ui.feice.mochi.basic.Text(
+                    "输入 AuthKey",
+                    color = scheme.onSurface,
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontSize = 18.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    ),
+                )
+                MochiListRow(title = "目标设备", trailing = { ui.feice.mochi.basic.Text(nm) })
+                MochiTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    placeholder = "输入 AuthKey",
+                )
+                Row(Modifier.padding(top = 14.dp)) {
+                    MochiButton(onClick = { selectedMac = "" }) {
+                        ui.feice.mochi.basic.Text("取消")
                     }
+                    Spacer(Modifier.width(8.dp))
+                    MochiButton(onClick = {
+                        val key = keyInput.trim().replace(Regex("0[xX]"), "")
+                        if (!key.matches(Regex("[0-9a-fA-F]{32}"))) {
+                            android.widget.Toast.makeText(context, "AuthKey 格式错误（需 32 位十六进制）", android.widget.Toast.LENGTH_SHORT).show()
+                            return@MochiButton
+                        }
+                        p.saveAuthKey(selectedMac, key)
+                        val dev = NextLinkManager.getRemoteDevice(selectedMac)
+                        NextLinkManager.stopScan()
+                        if (dev != null) NextLinkManager.connect(dev, key)
+                        selectedMac = ""
+                    }) { ui.feice.mochi.basic.Text("保存并连接") }
                 }
+                MochiButton(
+                    onClick = {
+                        selectedMac = ""
+                        NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
+                    },
+                    modifier = Modifier.padding(top = 8.dp),
+                ) { ui.feice.mochi.basic.Text("获取 AuthKey（教程）") }
+            }
         }
     }
-}
 }
 
 // ==================== 设备信息页 ====================
 
 @Composable
 fun DeviceInfoPage() {
+    val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
     var info by remember { mutableStateOf<cn.b4qaq.simplefetchdroid.proto.Wear.DeviceInfo?>(null) }
-    var battery by remember { mutableIntStateOf(-1) }
+    var battery by remember { mutableIntStateOf(entry?.batteryValue ?: -1) }
     var storage by remember { mutableStateOf<cn.b4qaq.simplefetchdroid.proto.Wear.StorageInfo?>(null) }
     var error by remember { mutableStateOf("") }
-    val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
     val session: DeviceSession? = entry?.session
 
     LaunchedEffect(Unit) {

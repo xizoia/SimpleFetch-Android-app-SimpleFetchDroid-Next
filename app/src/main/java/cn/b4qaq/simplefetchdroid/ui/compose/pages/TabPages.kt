@@ -17,7 +17,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,17 +57,27 @@ import java.util.Locale
 @Composable
 fun RequestsLogsPage() {
     val context = LocalContext.current
+    val rev = NextLinkManager.rev
+    val logRev = NextLinkManager.logRev
     var mode by remember { mutableIntStateOf(0) } // 0=请求 1=日志
     var reqFilter by remember { mutableIntStateOf(0) } // 0=全部 1=成功 2=失败
     var showFile by remember { mutableStateOf(false) }
 
     MochiLazyLargeTitleScaffold(title = "请求&日志") {
         mochiListSection(key = "switch") {
-            row("mode") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    MochiButton(onClick = { mode = 0 }, modifier = Modifier.fillMaxWidth(), enabled = mode != 0) { Text("请求") }
-                    MochiButton(onClick = { mode = 1 }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), enabled = mode != 1) { Text("日志") }
-                }
+            row("mode_req") {
+                MochiListRow(
+                    title = "请求",
+                    trailing = { Text(if (mode == 0) "✓" else "") },
+                    onClick = { mode = 0 },
+                )
+            }
+            row("mode_log") {
+                MochiListRow(
+                    title = "日志",
+                    trailing = { Text(if (mode == 1) "✓" else "") },
+                    onClick = { mode = 1 },
+                )
             }
         }
         if (mode == 0) {
@@ -88,11 +102,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.RequestsContent(
         }
     }
     mochiListSection(key = "req_filter") {
-        row("filters") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                MochiButton(onClick = { onFilter(0) }, modifier = Modifier.fillMaxWidth(), enabled = filter != 0) { Text("全部") }
-                MochiButton(onClick = { onFilter(1) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), enabled = filter != 1) { Text("成功") }
-                MochiButton(onClick = { onFilter(2) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), enabled = filter != 2) { Text("失败") }
+        for ((idx, label) in listOf("全部", "成功", "失败").withIndex()) {
+            row("filter_$idx") {
+                MochiListRow(
+                    title = label,
+                    trailing = { Text(if (filter == idx) "✓" else "") },
+                    onClick = { onFilter(idx) },
+                )
             }
         }
         row("clear") {
@@ -190,11 +206,23 @@ fun AccountTabPage() {
         else NextNav.select(0)
     }
 
+    // 快速绑定结果页「前往用户中心进行绑定」直接复用同一 WebView
+    val targetUrl = NextNav.accountTargetUrl
+    LaunchedEffect(targetUrl) {
+        if (targetUrl.isNotEmpty()) {
+            webRef?.loadUrl(targetUrl)
+            NextNav.accountTargetUrl = ""
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
         Column(Modifier.fillMaxSize()) {
             // 顶栏：主页 / 实时网址 / 隐藏底栏 / 刷新（对应 SF 账号页顶栏）
+            // windowInsetsPadding 防止状态栏遮挡顶栏
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NextBackButton(onClick = { webRef?.loadUrl(AccountPage.ACCOUNT_URL) })

@@ -3,6 +3,8 @@ package cn.b4qaq.simplefetchdroid.ui.compose.pages
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.focus.onFocusChanged
@@ -18,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import cn.b4qaq.simplefetchdroid.R
 import cn.b4qaq.simplefetchdroid.service.KeepAliveService
 import cn.b4qaq.simplefetchdroid.store.Prefs
 import cn.b4qaq.simplefetchdroid.ui.MainActivity
@@ -222,12 +225,23 @@ fun NotificationSyncPage() {
     var listenerEnabled by remember { mutableStateOf(false) }
     var pkgList by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var filter by remember { mutableStateOf("") }
+    val rev = NextLinkManager.rev
 
-    LaunchedEffect(Unit) {
+    fun refreshListenerState() {
         val raw = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: ""
         listenerEnabled = raw.split(":").any {
             it.equals(context.packageName, ignoreCase = true) || it.endsWith("/" + context.packageName) || it.contains(context.packageName)
         }
+    }
+
+    // 从系统通知使用权页返回时同步 Prefs 与授权状态，避免开关显示与实际状态不一致
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        enabled = p.isNotificationSyncEnabled
+        refreshListenerState()
+    }
+
+    LaunchedEffect(Unit) {
+        refreshListenerState()
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val out = ArrayList<Pair<String, String>>()
@@ -247,25 +261,30 @@ fun NotificationSyncPage() {
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         toggleRow(
-            key = "notif_on", title = "通知同步总开关",
-            subtitle = if (enabled && !listenerEnabled) "需先授予通知使用权" else "将白名单应用的通知转发到手环",
+            key = "notif_on", title = context.getString(R.string.notif_enable),
+            subtitle = if (enabled && !listenerEnabled)
+                context.getString(R.string.notif_permission_hint)
+            else context.getString(R.string.notif_intro),
             checked = enabled,
             onChange = {
                 enabled = it
                 p.isNotificationSyncEnabled = it
+                // 与主线一致：仅提示授权，不自动跳转系统设置页（避免页面重建导致开关显示回弹）
                 if (it && !listenerEnabled) {
-                    Toast.makeText(context, "请先授予通知使用权", Toast.LENGTH_LONG).show()
-                    try {
-                        context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
-                    } catch (_: Exception) { }
+                    Toast.makeText(context, R.string.notif_permission_hint, Toast.LENGTH_LONG).show()
                 }
             },
         )
         mochiListSection(key = "listener") {
             row("grant") {
                 MochiListRow(
-                    title = "通知使用权",
-                    trailing = { Text(if (listenerEnabled) "已授权" else "未授权") },
+                    title = context.getString(R.string.notif_permission),
+                    trailing = {
+                        Text(context.getString(
+                            if (listenerEnabled) R.string.notif_permission_granted
+                            else R.string.notif_permission_denied
+                        ))
+                    },
                     onClick = {
                         try {
                             context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
@@ -281,7 +300,7 @@ fun NotificationSyncPage() {
             }
         }
         toggleRow(
-            key = "showsys", title = "显示系统应用",
+            key = "showsys", title = context.getString(R.string.notif_show_system),
             checked = showSystem,
             onChange = { showSystem = it; p.isNotificationShowSystemApps = it },
         )

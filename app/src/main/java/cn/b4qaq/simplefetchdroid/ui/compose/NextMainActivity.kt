@@ -6,6 +6,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,6 +54,7 @@ import androidx.compose.foundation.layout.systemBars
 import cn.b4qaq.simplefetchdroid.BuildConfig
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountTabPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.BindDialog
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AppBridgePage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.DevicesPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.DeviceInfoPage
@@ -102,6 +110,10 @@ object NextNav {
     var tab by mutableIntStateOf(0)
     /** 账号页「隐藏底栏」开关，切出账号 Tab 时自动恢复。 */
     var hideBottomBar by mutableStateOf(false)
+    /** 导航方向：1=进入子页，-1=返回，0=切 Tab。 */
+    var navOp by mutableIntStateOf(0)
+    /** 快速绑定结果页请求账号页 WebView 加载的目标 URL（空表示账号主页）。 */
+    var accountTargetUrl by mutableStateOf("")
 
     /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
     var themeController by mutableStateOf<ThemeController?>(null)
@@ -119,15 +131,19 @@ object NextNav {
 
     fun select(i: Int) {
         if (i in NextTab.entries.indices) {
+            navOp = 0
             tab = i
             if (i != NextTab.ACCOUNT.ordinal) hideBottomBar = false
         }
     }
 
-    fun push(s: Screen) { tabStacks[tab].add(s) }
-    fun pop() { val st = tabStacks[tab]; if (st.isNotEmpty()) st.removeAt(st.size - 1) }
+    fun push(s: Screen) { navOp = 1; tabStacks[tab].add(s) }
+    fun pop() { val st = tabStacks[tab]; if (st.isNotEmpty()) { navOp = -1; st.removeAt(st.size - 1) } }
     fun current(): Screen = tabStacks[tab].lastOrNull() ?: rootOf(tab)
-    fun hasSubPage(): Boolean = tabStacks[tab].isNotEmpty() || tab != 0
+    /** 是否处于二级页面（进入二级页后隐藏底部栏）。 */
+    fun hasSubPage(): Boolean = tabStacks[tab].isNotEmpty()
+    /** 返回键是否由应用处理：先退子页，再退回首页 Tab。 */
+    fun canBack(): Boolean = hasSubPage() || tab != 0
 
     /** 返回键：先退子页，再退回首页 Tab，最后交给系统退出。 */
     fun onBack(): Boolean {
@@ -139,6 +155,8 @@ object NextNav {
     fun reset() {
         tab = 0
         hideBottomBar = false
+        navOp = 0
+        accountTargetUrl = ""
         for (st in tabStacks) st.clear()
     }
 }
@@ -152,7 +170,8 @@ class NextMainActivity : ComponentActivity() {
         mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
         NextLinkManager.init(applicationContext)
-        NextNav.reset()
+        // 仅在首次创建时复位导航；权限弹窗/系统设置返回导致的重建不丢失二级页位置
+        if (savedInstanceState == null) NextNav.reset()
         setContent {
             val initial = remember { ThemeController(NextTheme.schemeMode(this), keyColor = Color(0xFF3D7DFE)) }
             if (NextNav.themeController == null) NextNav.themeController = initial
@@ -187,30 +206,45 @@ private fun AppRoot() {
     val tab = NextNav.tab
     val screen = NextNav.current()
     val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
-    val showBottomBar = !NextNav.hideBottomBar
+    val showBottomBar = !NextNav.hideBottomBar && !NextNav.hasSubPage()
 
-    BackHandler(enabled = NextNav.hasSubPage()) { NextNav.onBack() }
+    BackHandler(enabled = NextNav.canBack()) { NextNav.onBack() }
 
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 72.dp + bottomInset else bottomInset),
         ) {
-            when (screen) {
-                Screen.Home -> HomeScreen(activity, rev, logRev)
-                Screen.RequestsLogs -> RequestsLogsPage()
-                Screen.Account -> AccountTabPage()
-                Screen.Settings -> SettingsNextPage()
-                Screen.Devices -> DevicesPage(activity)
-                Screen.DeviceInfo -> DeviceInfoPage()
-                Screen.Manage -> ManagePage()
-                Screen.AppBridge -> AppBridgePage()
-                Screen.Install -> InstallPage()
-                Screen.SyncerPicker -> SyncerPickerPage()
-                Screen.FileDrop -> FileDropPage()
-                Screen.WsBridge -> WsBridgePage()
-                Screen.NotifSync -> NotificationSyncPage()
-                Screen.Logs -> LogsPage()
-                is Screen.Web -> WebShellPage(screen.title, screen.url)
+            // 与主线打开 / 关闭二级页的滑入淡入、滑出淡出动效一致
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    when (NextNav.navOp) {
+                        1 -> (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(240)) { -it / 8 } + fadeOut(tween(180)))
+                        -1 -> (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(240)) { it / 8 } + fadeOut(tween(180)))
+                        else -> fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                    }
+                },
+                label = "next_nav",
+            ) { target ->
+                when (target) {
+                    Screen.Home -> HomeScreen(activity, rev, logRev)
+                    Screen.RequestsLogs -> RequestsLogsPage()
+                    Screen.Account -> AccountTabPage()
+                    Screen.Settings -> SettingsNextPage()
+                    Screen.Devices -> DevicesPage(activity)
+                    Screen.DeviceInfo -> DeviceInfoPage()
+                    Screen.Manage -> ManagePage()
+                    Screen.AppBridge -> AppBridgePage()
+                    Screen.Install -> InstallPage()
+                    Screen.SyncerPicker -> SyncerPickerPage()
+                    Screen.FileDrop -> FileDropPage()
+                    Screen.WsBridge -> WsBridgePage()
+                    Screen.NotifSync -> NotificationSyncPage()
+                    Screen.Logs -> LogsPage()
+                    is Screen.Web -> WebShellPage(target.title, target.url)
+                }
             }
         }
         if (showBottomBar) {
@@ -237,7 +271,6 @@ private fun NextBottomTabBar(
         modifier = modifier
             .fillMaxWidth()
             .background(scheme.surfaceContainer)
-            .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f))
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .padding(bottom = bottomInset),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -329,22 +362,14 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
     val name = NextLinkManager.activeName()
     val lastMac = p.lastDeviceMac
     val lastName = p.lastDeviceName
-    var battery by remember { mutableIntStateOf(-2) }
-    var appQuery by remember { mutableStateOf("") }
-    val entries = NextLinkManager.entriesList()
+    var showBind by remember { mutableStateOf(false) }
     val bridge = NextLinkManager.activeBridge()
-    val apps: List<cn.b4qaq.simplefetchdroid.proto.Wear.AppItem> = remember(rev) {
-        val map = entry?.apps
-        if (map == null) emptyList() else synchronized(map) { map.values.toList() }
-    }
-    val stats = try { NextLinkManager.statsForServices() } catch (_: Exception) { longArrayOf(0, 0, 0) }
-    val q = appQuery.trim().lowercase()
-    val filteredApps = remember(apps, q) {
-        if (q.isEmpty()) apps else apps.filter {
-            (it.appName ?: "").lowercase().contains(q) || (it.packageName ?: "").lowercase().contains(q)
-        }
-    }
-    val recentApps = remember(logRev) {
+    // statsForServices: [count, totalRequests, okRequests, failedRequests]
+    val stats = try { NextLinkManager.statsForServices() } catch (_: Exception) { longArrayOf(0, 0, 0, 0) }
+    val battery = entry?.batteryValue ?: -1
+    val batteryResolved = entry?.batteryResolved == true
+    val batteryQueryBusy = entry?.batteryQueryBusy == true
+    val recentApps = remember(rev, logRev) {
         val list = ArrayList<String>()
         try {
             val reqs = bridge?.getRequests() ?: emptyList<SfBridge.RequestEntry>()
@@ -376,7 +401,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                         else -> "未连接"
                     },
                     subtitle = "总请求 %d · 成功 %d · 失败 %d".format(
-                        stats.getOrElse(0) { 0L }, stats.getOrElse(1) { 0L }, stats.getOrElse(2) { 0L }
+                        stats.getOrElse(1) { 0L }, stats.getOrElse(2) { 0L }, stats.getOrElse(3) { 0L }
                     ),
                 )
             }
@@ -456,20 +481,19 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                 row("info_battery") {
                     MochiListRow(
                         title = "电量",
-                        trailing = { Text(if (battery >= 0) "$battery%" else if (battery == -1) "查询中…" else "未查询") },
-                        onClick = {
-                            battery = -1
-                            NextLinkManager.refreshBattery { b -> battery = b }
+                        trailing = {
+                            Text(if (battery >= 0) "$battery%"
+                            else if (batteryQueryBusy) "查询中…"
+                            else if (batteryResolved) "未知"
+                            else "未查询")
                         },
+                        onClick = { NextLinkManager.refreshBattery() },
                     )
                 }
                 row("info_refresh") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                         MochiButton(
-                            onClick = {
-                                battery = -1
-                                NextLinkManager.refreshBattery { b -> battery = b }
-                            },
+                            onClick = { NextLinkManager.refreshBattery() },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("刷新设备信息") }
                     }
@@ -484,7 +508,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                     title = "快速绑定到 MingChengAPI 账号",
                     subtitle = "读取设备信息与 APIKEY，结果可逐项复制",
                     chevron = true,
-                    onClick = { NextNav.select(NextTab.ACCOUNT.ordinal) },
+                    onClick = { showBind = true },
                 )
             }
         }
@@ -562,30 +586,6 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
         }
 
-        // 应用列表（已连接时，与 SF 一致）
-        if (authed) {
-            mochiListSection(key = "apps") {
-                row("search") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        ui.feice.mochi.basic.MochiTextField(
-                            value = appQuery,
-                            onValueChange = { appQuery = it },
-                            placeholder = "搜索应用名称或包名",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                for (app in filteredApps) {
-                    row("app_${app.packageName}") {
-                        MochiListRow(
-                            title = if (app.appName.isNullOrEmpty()) app.packageName else app.appName,
-                            subtitle = app.packageName,
-                        )
-                    }
-                }
-            }
-        }
-
         // 版本信息
         mochiListSection(key = "version") {
             row("version") {
@@ -596,4 +596,5 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
         }
     }
+    if (showBind) BindDialog { showBind = false }
 }

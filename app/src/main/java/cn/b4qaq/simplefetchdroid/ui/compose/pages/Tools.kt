@@ -1,23 +1,31 @@
 package cn.b4qaq.simplefetchdroid.ui.compose.pages
 
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,13 +34,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.b4qaq.simplefetchdroid.R
+import cn.b4qaq.simplefetchdroid.canopus.CanopusClient
+import cn.b4qaq.simplefetchdroid.canopus.CoronaPackage
 import cn.b4qaq.simplefetchdroid.canopus.FileDropClient
 import cn.b4qaq.simplefetchdroid.canopus.WsBridgeClient
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
 import cn.b4qaq.simplefetchdroid.install.ResourceInstaller
 import cn.b4qaq.simplefetchdroid.proto.Wear
+import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
@@ -43,6 +56,7 @@ import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import ui.feice.mochi.theme.darkColorScheme
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 
@@ -72,16 +86,34 @@ private fun ActionButton(label: String, danger: Boolean = false, onClick: () -> 
     }
 }
 
-/** 目标设备选择 section（已连接设备列表）。 */
+/** 自动选中当前已连接的设备；设备列表变化时（掉线 / 切换）自动纠正。 */
+@Composable
+private fun autoSelectTarget(state: MutableState<String>) {
+    val rev = NextLinkManager.rev
+    LaunchedEffect(rev) {
+        val online = NextLinkManager.entriesList().filter { it.session.isAuthed() }
+        when {
+            online.isEmpty() -> if (state.value.isNotEmpty()) state.value = ""
+            state.value.isEmpty() || online.none { it.mac == state.value } -> {
+                state.value = when {
+                    online.any { it.mac == NextLinkManager.activeMac } -> NextLinkManager.activeMac
+                    else -> online[0].mac
+                }
+            }
+        }
+    }
+}
+
+/** 目标设备选择 section（单选，自动选中当前已连接设备）。 */
 private fun androidx.compose.foundation.lazy.LazyListScope.deviceTargetSection(selectedMac: String, onSelect: (String) -> Unit) {
-    val entries = NextLinkManager.entriesList()
+    val entries = NextLinkManager.entriesList().filter { it.session.isAuthed() }
     mochiListSection(key = "target") {
         for (e in entries) {
             row("t_" + e.mac) {
                 MochiListRow(
                     title = e.name,
                     subtitle = e.mac,
-                    trailing = { Text(if (e.mac == selectedMac) "当前" else "") },
+                    trailing = { Text(if (e.mac == selectedMac) "✓" else "") },
                     onClick = { onSelect(e.mac) },
                 )
             }
@@ -96,7 +128,9 @@ private fun sessionFor(mac: String): DeviceSession? = NextLinkManager.entryFor(m
 @Composable
 fun FileDropPage() {
     val context = LocalContext.current
-    var selectedMac by remember { mutableStateOf("") }
+    val targetState = remember { mutableStateOf("") }
+    autoSelectTarget(targetState)
+    var selectedMac by targetState
     var reliable by remember { mutableStateOf(false) }
     var speed by remember { mutableIntStateOf(FileDropClient.SPEED_FAST) }
     var deleteName by remember { mutableStateOf("") }
@@ -219,7 +253,9 @@ fun FileDropPage() {
 @Composable
 fun WsBridgePage() {
     val context = LocalContext.current
-    var selectedMac by remember { mutableStateOf("") }
+    val targetState = remember { mutableStateOf("") }
+    autoSelectTarget(targetState)
+    var selectedMac by targetState
     var url by remember { mutableStateOf("ws://") }
     var busy by remember { mutableStateOf(false) }
     val logs = remember { mutableStateListOf<String>() }
@@ -298,86 +334,272 @@ fun WsBridgePage() {
     }
 }
 
-// ==================== 安装资源（快应用 / 表盘 / Canopus 模块） ====================
+// ==================== 安装资源（快应用 / 表盘 / Canopus 模块，与主线 InstallActivity 队列一致） ====================
+
+private class InstallQueueItem(val name: String, val data: ByteArray) {
+    val type: Int = detectType(data)
+    companion object {
+        const val TYPE_AUTO = 0
+        const val TYPE_CANOPUS = 1
+        const val TYPE_CORONA = 2
+        private fun detectType(d: ByteArray): Int {
+            if (d.size >= 262 && "ustar".equals(
+                    String(d, 257, 5, java.nio.charset.StandardCharsets.US_ASCII)
+                )) return TYPE_CANOPUS
+            if (CoronaPackage.inspect(d) != null) return TYPE_CORONA
+            return TYPE_AUTO
+        }
+    }
+    fun typeLabel(): String = when (type) {
+        TYPE_CANOPUS -> "Canopus模块"
+        TYPE_CORONA -> "Corona资源包"
+        else -> "快应用/表盘"
+    }
+}
 
 @Composable
 fun InstallPage() {
     val context = LocalContext.current
-    var selectedMac by remember { mutableStateOf("") }
-    var progress by remember { mutableIntStateOf(-1) }
-    var busy by remember { mutableStateOf(false) }
-    val logs = remember { mutableStateListOf<String>() }
+    val main = remember { Handler(Looper.getMainLooper()) }
+    val targetState = remember { mutableStateOf("") }
+    autoSelectTarget(targetState)
+    val queue = remember { mutableStateListOf<InstallQueueItem>() }
+    var installing by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var installIndex by remember { mutableIntStateOf(0) }
+    var installTotal by remember { mutableIntStateOf(0) }
+    var currentName by remember { mutableStateOf("") }
+    var logText by remember { mutableStateOf("") }
+    val logScroll = rememberScrollState()
     val abort = remember { AtomicBoolean(false) }
+    val stopRequested = remember { AtomicBoolean(false) }
+    var currentAbort by remember { mutableStateOf<AtomicBoolean?>(null) }
 
-    fun appendLog(l: String) { logs.add(l); while (logs.size > 300) logs.removeAt(0) }
+    fun appendLog(line: String?) {
+        if (line == null) return
+        val run = {
+            val sb = StringBuilder(logText).append(line).append('\n')
+            if (sb.length > 6000) sb.delete(0, sb.length - 6000)
+            logText = sb.toString()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else main.post(run)
+    }
 
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || selectedMac.isEmpty()) return@rememberLauncherForActivityResult
-        val s = sessionFor(selectedMac)
-        if (s == null || !s.isAuthed()) { toast(context, "未连接设备"); return@rememberLauncherForActivityResult }
-        try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-            val name = uri.lastPathSegment ?: "res.bin"
-            busy = true; abort.set(false); progress = 0
-            val delay = NextLinkManager.prefs().installSendDelayMs.toLong()
-            appendLog("安装 $name（${bytes.size} 字节）")
-            pool.execute {
+    fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
+
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (installing) { toast("安装进行中，不能添加文件"); return@rememberLauncherForActivityResult }
+        pool.execute {
+            var added = 0
+            for (uri in uris) {
                 try {
-                    val lower = name.lowercase()
-                    if (lower.endsWith(".rpk") && s.canopusAvailable()) {
-                        s.installCanopusModule(bytes, object : cn.b4qaq.simplefetchdroid.canopus.CanopusClient.Progress {
-                            override fun onProgress(value: Double) {
-                                progress = (value * 100).toInt()
-                                appendLog("模块安装进度: ${"%.0f".format(value * 100)}%")
-                            }
-                        })
-                        appendLog("✓ Canopus 模块安装完成")
-                        busy = false
-                    } else {
-                        ResourceInstaller.install(s, name, bytes,
-                            object : ResourceInstaller.Callback {
-                                override fun log(line: String?) { appendLog(line ?: "") }
-                                override fun progress(percent: Int) { progress = percent }
-                                override fun done(success: Boolean, message: String?) {
-                                    appendLog(if (success) "✓ 安装完成: $message" else "✗ 安装失败: $message")
-                                    busy = false
-                                }
-                            }, abort, delay)
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes == null) {
+                        appendLog("读取失败，已跳过：${uri.lastPathSegment}")
+                        continue
                     }
+                    val name = uri.lastPathSegment ?: "res.bin"
+                    main.post { queue.add(InstallQueueItem(name, bytes)) }
+                    appendLog("已加入队列：$name（${bytes.size} 字节）")
+                    added++
                 } catch (e: Exception) {
-                    appendLog("✗ 异常: ${e.message}")
-                    busy = false
+                    appendLog("读取失败，已跳过：${uri.lastPathSegment}（${e.message}）")
                 }
             }
-        } catch (e: Exception) {
-            toast(context, "读取文件失败: ${e.message}")
+            if (added > 0) main.post { toast("已添加 $added 个文件") }
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "安装资源", navigationIcon = { NextBackIcon() }) {
-        deviceTargetSection(selectedMac) { selectedMac = it }
-        mochiListSection(key = "install") {
+    fun moveQueue(idx: Int, delta: Int) {
+        if (installing) return
+        val to = idx + delta
+        if (to < 0 || to >= queue.size) return
+        val item = queue.removeAt(idx)
+        queue.add(to, item)
+    }
+
+    fun startInstall() {
+        if (installing) return
+        if (queue.isEmpty()) { toast(context.getString(R.string.install_no_file)); return }
+        val s = sessionFor(targetState.value)
+        if (s == null || !s.isAuthed()) { toast(context.getString(R.string.install_not_connected)); return }
+        installing = true
+        stopRequested.set(false)
+        val snapshot = queue.toList()
+        val sendDelayMs = NextLinkManager.prefs().installSendDelayMs.toLong()
+        pool.execute {
+            var okCount = 0
+            var failCount = 0
+            for ((i, item) in snapshot.withIndex()) {
+                if (stopRequested.get()) break
+                main.post {
+                    progress = 0
+                    installIndex = i + 1
+                    installTotal = snapshot.size
+                    currentName = item.name
+                }
+                appendLog("==== 安装 ${i + 1}/${snapshot.size}：${item.name} ====")
+                val latch = CountDownLatch(1)
+                val ok = booleanArrayOf(false)
+                val itemAbort = AtomicBoolean(false)
+                main.post { currentAbort = itemAbort }
+                if (item.type == InstallQueueItem.TYPE_CANOPUS || item.type == InstallQueueItem.TYPE_CORONA) {
+                    appendLog("检测到 ${item.typeLabel()}，走 Canopus CPC2 通道")
+                    if (!s.canopusAvailable()) {
+                        appendLog("✗ 设备不支持 Canopus 或未认证")
+                        latch.countDown()
+                    } else {
+                        try {
+                            val cb = object : CanopusClient.Progress {
+                                override fun onProgress(value: Double) {
+                                    main.post { progress = (value * 100).toInt().coerceIn(0, 100) }
+                                }
+                            }
+                            if (item.type == InstallQueueItem.TYPE_CANOPUS) {
+                                val reboot = s.installCanopusModule(item.data, cb)
+                                appendLog("✓ 模块安装成功" + (if (reboot) "（设备将重启）" else ""))
+                            } else {
+                                s.installCoronaPack(item.data, cb)
+                                appendLog("✓ Corona 资源包安装成功")
+                            }
+                            ok[0] = true
+                        } catch (e: Throwable) {
+                            appendLog("✗ Canopus 安装失败: ${e.message}")
+                        }
+                        latch.countDown()
+                    }
+                } else {
+                    ResourceInstaller.install(s, item.name, item.data,
+                        object : ResourceInstaller.Callback {
+                            override fun log(line: String?) { appendLog(line) }
+                            override fun progress(percent: Int) { main.post { progress = percent } }
+                            override fun done(success: Boolean, message: String?) {
+                                ok[0] = success
+                                appendLog((if (success) "✓ " else "✗ ") + (message ?: ""))
+                                latch.countDown()
+                            }
+                        }, itemAbort, sendDelayMs)
+                }
+                try { latch.await() } catch (_: InterruptedException) { itemAbort.set(true); break }
+                main.post { currentAbort = null }
+                if (ok[0]) okCount++ else failCount++
+            }
+            main.post {
+                installing = false
+                appendLog("==== 队列安装结束：成功 $okCount / 失败 $failCount ====")
+                toast("队列完成：成功 $okCount，失败 $failCount" +
+                    (if (stopRequested.get()) "，已停止" else ""))
+            }
+        }
+    }
+
+    LaunchedEffect(logText) {
+        if (logText.isNotEmpty()) logScroll.animateScrollTo(logScroll.maxValue)
+    }
+
+    MochiLazyLargeTitleScaffold(title = context.getString(R.string.install_title), navigationIcon = { NextBackIcon() }) {
+        deviceTargetSection(targetState.value) { targetState.value = it }
+        mochiListSection(key = "install_actions") {
             row("pick") {
-                MochiListRow(
-                    title = when {
-                        busy && progress >= 0 -> "安装中 $progress%"
-                        busy -> "安装中…"
-                        else -> "选择文件并安装"
-                    },
+                MochiButton(
+                    onClick = { pickFiles.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    enabled = !installing,
+                ) { Text(context.getString(R.string.install_pick_btn)) }
+            }
+            row("start") {
+                MochiButton(
+                    onClick = { startInstall() },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    enabled = !installing && queue.isNotEmpty(),
+                ) { Text(context.getString(R.string.install_start)) }
+            }
+            row("stop") {
+                MochiButton(
                     onClick = {
-                        if (busy) { abort.set(true); appendLog("已请求中止") }
-                        else if (selectedMac.isEmpty()) toast(context, "请先选择设备")
-                        else pickFile.launch(arrayOf("*/*"))
+                        stopRequested.set(true)
+                        currentAbort?.set(true)
+                        appendLog("已请求停止安装，正在中断当前分片发送…")
                     },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    enabled = installing,
+                ) { Text(context.getString(R.string.install_stop)) }
+            }
+            row("clear") {
+                MochiButton(
+                    onClick = { queue.clear(); appendLog("已清空队列") },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    enabled = !installing && queue.isNotEmpty(),
+                ) { Text(context.getString(R.string.install_queue_clear)) }
+            }
+        }
+        mochiListSection(key = "queue") {
+            row("queue_header") {
+                MochiListRow(
+                    title = context.getString(R.string.install_queue_title),
+                    trailing = { Text("${queue.size}") },
                 )
+            }
+            if (queue.isEmpty()) {
+                row("queue_empty") { MochiListRow(title = context.getString(R.string.install_queue_empty)) }
+            }
+            for ((idx, item) in queue.withIndex()) {
+                row("q_${idx}_${item.name}") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Text("${idx + 1}. ${item.name}  [${item.typeLabel()}, ${item.data.size} B]", style = TextStyle(fontSize = 12.sp))
+                        Row(Modifier.padding(top = 4.dp)) {
+                            ActionButton("↑ 上移", onClick = { moveQueue(idx, -1) })
+                            Spacer(Modifier.width(4.dp))
+                            ActionButton("↓ 下移", onClick = { moveQueue(idx, 1) })
+                            Spacer(Modifier.width(4.dp))
+                            ActionButton("✕ 移除", danger = true, onClick = { if (!installing) queue.removeAt(idx) })
+                        }
+                    }
+                }
+            }
+        }
+        if (installing) {
+            mochiListSection(key = "progress") {
+                row("progress") {
+                    MochiListRow(
+                        title = context.getString(R.string.install_queue_progress, installIndex, installTotal, currentName),
+                        trailing = { Text("$progress%") },
+                    )
+                }
             }
         }
         mochiListSection(key = "logs") {
-            row("loglist") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    for (l in logs.takeLast(30)) {
-                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
-                    }
+            row("log_header") {
+                MochiListRow(
+                    title = context.getString(R.string.install_log_title),
+                    trailing = {
+                        ActionButton(context.getString(R.string.install_clear), onClick = { logText = "" })
+                    },
+                )
+            }
+            row("log_window") {
+                // 与主线 InstallActivity 完全同构：固定 240dp 黑底圆角等宽日志窗，自动滚到底部
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF000000))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
+                        .verticalScroll(logScroll)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        logText,
+                        color = Color(0xFFE8EAED),
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 13.sp,
+                        ),
+                    )
                 }
             }
         }
@@ -389,9 +611,11 @@ fun InstallPage() {
 @Composable
 fun AppBridgePage() {
     val context = LocalContext.current
+    val rev = NextLinkManager.rev
     var query by remember { mutableStateOf("") }
     val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
-    val apps: List<Wear.AppItem> = remember {
+    val bridge = NextLinkManager.activeBridge()
+    val apps: List<Wear.AppItem> = remember(rev) {
         val map = entry?.apps ?: return@remember emptyList()
         synchronized(map) { map.values.toList() }
     }
@@ -410,16 +634,49 @@ fun AppBridgePage() {
                     placeholder = "搜索应用",
                 )
             }
+            row("refresh") {
+                MochiButton(
+                    onClick = { NextLinkManager.activeSession()?.requestAppList() },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) { Text("刷新应用列表") }
+            }
         }
         mochiListSection(key = "apps") {
             if (filtered.isEmpty()) {
                 row("empty") { MochiListRow(title = "暂无快应用") }
             } else {
                 for (a in filtered) {
+                    val status = bridge?.getStatus(a.packageName) ?: SfBridge.Status.DISCONNECTED
                     row("app_" + a.packageName) {
                         MochiListRow(
                             title = if (a.appName.isNullOrEmpty()) a.packageName else a.appName,
-                            subtitle = a.packageName + " · v${a.versionCode}",
+                            subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + a.packageName,
+                            trailing = {
+                                ActionButton(
+                                    label = when (status) {
+                                        SfBridge.Status.CONNECTED -> context.getString(R.string.disconnect)
+                                        SfBridge.Status.HANDSHAKING -> context.getString(R.string.handshaking)
+                                        SfBridge.Status.FAILED -> context.getString(R.string.retry)
+                                        else -> context.getString(R.string.connect)
+                                    },
+                                    onClick = {
+                                        val b = NextLinkManager.activeBridge() ?: return@ActionButton
+                                        when (status) {
+                                            SfBridge.Status.CONNECTED -> {
+                                                NextLinkManager.entryFor(NextLinkManager.activeMac)
+                                                    ?.autoBridgePkgs?.remove(a.packageName)
+                                                b.disconnectApp(a.packageName)
+                                            }
+                                            SfBridge.Status.HANDSHAKING -> { }
+                                            else -> {
+                                                NextLinkManager.entryFor(NextLinkManager.activeMac)
+                                                    ?.autoBridgePkgs?.add(a.packageName)
+                                                b.connectApp(a.packageName)
+                                            }
+                                        }
+                                    },
+                                )
+                            },
                         )
                     }
                 }
@@ -485,16 +742,13 @@ fun ManagePage() {
                     Text(if (busy) "处理中…" else "刷新列表")
                 }
             }
-            row("cats") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    val labels = listOf("表盘", "应用", "模块")
-                    for ((idx, label) in labels.withIndex()) {
-                        MochiButton(
-                            onClick = { category = idx },
-                            modifier = Modifier.fillMaxWidth().padding(top = if (idx == 0) 0.dp else 6.dp),
-                            enabled = category != idx,
-                        ) { Text(label) }
-                    }
+            for ((idx, label) in listOf("表盘", "应用", "模块").withIndex()) {
+                row("cat_$idx") {
+                    MochiListRow(
+                        title = label,
+                        trailing = { Text(if (category == idx) "✓" else "") },
+                        onClick = { category = idx },
+                    )
                 }
             }
         }
