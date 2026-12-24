@@ -667,18 +667,15 @@ fun AppBridgePage() {
                                         else -> context.getString(R.string.connect)
                                     },
                                     onClick = {
-                                        val b = NextLinkManager.activeBridge() ?: return@ActionButton
+                                        if (NextLinkManager.activeBridge() == null) return@ActionButton
+                                        val mac = NextLinkManager.activeMac
+                                        val pkg = a.packageName
                                         when (status) {
-                                            SfBridge.Status.CONNECTED -> {
-                                                NextLinkManager.entryFor(NextLinkManager.activeMac)
-                                                    ?.autoBridgePkgs?.remove(a.packageName)
-                                                b.disconnectApp(a.packageName)
-                                            }
+                                            SfBridge.Status.CONNECTED -> NextLinkManager.disconnectApp(mac, pkg)
                                             SfBridge.Status.HANDSHAKING -> { }
                                             else -> {
-                                                NextLinkManager.entryFor(NextLinkManager.activeMac)
-                                                    ?.autoBridgePkgs?.add(a.packageName)
-                                                b.connectApp(a.packageName)
+                                                NextLinkManager.entryFor(mac)?.autoBridgePkgs?.add(pkg)
+                                                NextLinkManager.connectApp(mac, pkg)
                                             }
                                         }
                                     },

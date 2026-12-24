@@ -7,6 +7,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
@@ -57,7 +62,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.valueRow(
 ) {
     mochiListSection(key = key) {
         row(key) {
-            MochiListRow(title = title, trailing = { Text(value) }, onClick = onClick)
+            MochiListRow(title = title, value = value, onClick = onClick)
         }
     }
 }
@@ -102,6 +107,7 @@ fun SettingsNextPage() {
 
     val stats = p.stats
     val statsText = "总请求 ${stats[0]} · 成功 ${stats[1]} · 失败 ${stats[2]}"
+    val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
 
     MochiLazyLargeTitleScaffold(title = "设置", listState = NextNav.listStateFor("settings")) {
         valueRow(
@@ -204,13 +210,16 @@ fun SettingsNextPage() {
             )
         }
         mochiListSection(key = "about") {
-            row("stats") { MochiListRow(title = "历史统计", trailing = { Text(statsText) }) }
+            row("stats") { MochiListRow(title = "历史统计", value = statsText) }
             row("reset_stats") {
                 MochiListRow(title = "重置统计", onClick = {
                     NextLinkManager.appendLocalLog("统计已重置")
                     toast("本次会话统计将随下次断开重新累计")
                 })
             }
+        }
+        mochiListSection(key = "bottom_spacer") {
+            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
         }
     }
 }

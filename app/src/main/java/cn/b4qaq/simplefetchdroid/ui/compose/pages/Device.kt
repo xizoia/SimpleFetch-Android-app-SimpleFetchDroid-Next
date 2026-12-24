@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import cn.b4qaq.simplefetchdroid.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -138,14 +139,10 @@ fun DevicesPage(activity: NextMainActivity) {
                         MochiListRow(
                             title = e.name,
                             subtitle = e.mac + " · " + e.transportKind,
-                            trailing = {
-                                ui.feice.mochi.basic.Text(
-                                    when {
-                                        e.session.isAuthed() -> "已连接"
-                                        e.connecting -> "连接中…"
-                                        else -> "断开中"
-                                    },
-                                )
+                            value = when {
+                                e.session.isAuthed() -> "已连接"
+                                e.connecting -> "连接中…"
+                                else -> "断开中"
                             },
                             onClick = { NextLinkManager.disconnect(e.mac, true) },
                         )
@@ -190,7 +187,7 @@ fun DevicesPage(activity: NextMainActivity) {
                     MochiListRow(
                         title = nm,
                         subtitle = subs.joinToString(" · "),
-                        trailing = { ui.feice.mochi.basic.Text(if (entries.any { it.mac == mac }) "已连接" else "连接") },
+                        value = if (entries.any { it.mac == mac }) "已连接" else "连接",
                         onClick = { connectOrAsk(dev, nm) },
                     )
                 }
@@ -236,7 +233,7 @@ fun DevicesPage(activity: NextMainActivity) {
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     ),
                 )
-                MochiListRow(title = "目标设备", trailing = { ui.feice.mochi.basic.Text(nm) })
+                MochiListRow(title = "目标设备", value = nm)
                 MochiTextField(
                     value = keyInput,
                     onValueChange = { keyInput = it },
@@ -263,6 +260,8 @@ fun DevicesPage(activity: NextMainActivity) {
                 }
                 MochiButton(
                     onClick = {
+                        NextNav.pendingAuthKeyMac = selectedMac
+                        NextNav.pendingAuthKeyName = nm
                         selectedMac = ""
                         NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
                     },
@@ -320,17 +319,66 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
     }
+
+    // 与主线 showUseClipboardKeyDialog 一致：提取器回传剪贴板 AuthKey 后询问是否连接
+    if (NextNav.pendingAuthKey.isNotEmpty()) {
+        val key = NextNav.pendingAuthKey
+        val mac = NextNav.pendingAuthKeyMac
+        val nm = NextNav.pendingAuthKeyName.ifEmpty { mac }
+        Dialog(onDismissRequest = { NextNav.pendingAuthKey = "" }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(scheme.surfaceContainer)
+                    .padding(16.dp),
+            ) {
+                ui.feice.mochi.basic.Text(
+                    context.getString(R.string.authkey_clipboard_title),
+                    color = scheme.onSurface,
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontSize = 18.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    ),
+                )
+                ui.feice.mochi.basic.Text(
+                    context.getString(R.string.authkey_clipboard_msg, key, nm),
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Row(Modifier.padding(top = 14.dp)) {
+                    MochiButton(onClick = { NextNav.pendingAuthKey = "" }) {
+                        ui.feice.mochi.basic.Text(context.getString(R.string.cancel))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    MochiButton(onClick = {
+                        val dev = NextLinkManager.getRemoteDevice(mac)
+                        if (dev != null) {
+                            val sp = NextLinkManager.prefs()
+                            sp.saveAuthKey(mac, key)
+                            NextNav.pendingAuthKey = ""
+                            NextLinkManager.stopScan()
+                            NextLinkManager.connect(dev, key)
+                        }
+                    }) { ui.feice.mochi.basic.Text(context.getString(R.string.authkey_connect)) }
+                }
+            }
+        }
+    }
 }
 
 // ==================== 设备信息页 ====================
 
 @Composable
 fun DeviceInfoPage() {
+    val context = LocalContext.current
     val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
     var info by remember { mutableStateOf<cn.b4qaq.simplefetchdroid.proto.Wear.DeviceInfo?>(null) }
     var battery by remember { mutableIntStateOf(entry?.batteryValue ?: -1) }
     var storage by remember { mutableStateOf<cn.b4qaq.simplefetchdroid.proto.Wear.StorageInfo?>(null) }
-    var error by remember { mutableStateOf("") }
+    var revealed by remember { mutableStateOf(setOf<String>()) }
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: darkColorScheme(Color(0xFF3D7DFE))
     val session: DeviceSession? = entry?.session
 
     LaunchedEffect(Unit) {
@@ -341,53 +389,150 @@ fun DeviceInfoPage() {
                 val b = s.queryBatteryInfo(8000)
                 val st = try { s.queryStorageInfo(8000) } catch (_: Exception) { null }
                 info = i; battery = b; storage = st
-            } catch (e: Exception) {
-                error = e.message ?: "查询失败"
-            }
+            } catch (_: Exception) { }
         }.start()
     }
 
-    fun na(s: String?): String = if (s.isNullOrEmpty()) "—" else s
+    fun mask(raw: String): String =
+        if (raw.isEmpty()) context.getString(R.string.devinfo_unknown)
+        else "*".repeat(minOf(raw.length, 24))
+    fun copyIfAny(text: String) {
+        if (text.isEmpty() || text == context.getString(R.string.devinfo_unknown)) return
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager ?: return
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("SimpleFetchDroid", text))
+        android.widget.Toast.makeText(context, R.string.devinfo_copied, android.widget.Toast.LENGTH_SHORT).show()
+    }
+    fun display(key: String, raw: String, sensitive: Boolean): String =
+        if (raw.isEmpty()) context.getString(R.string.devinfo_unknown)
+        else if (sensitive && !revealed.contains(key)) mask(raw) else raw
+
+    val nameRaw = NextLinkManager.activeName().ifEmpty { entry?.name.orEmpty() }
+    val macRaw = entry?.mac.orEmpty()
+    val transportRaw = entry?.transportKind.orEmpty()
+    val modelRaw = info?.model.orEmpty()
+    val fwRaw = info?.firmwareVersion.orEmpty()
+    val serialRaw = info?.serialNumber?.trim().orEmpty()
+    val authRaw = session?.authKeyHex.orEmpty()
+    val batteryRaw = if (battery >= 0) "$battery%" else ""
+    val storageRaw = if (storage != null)
+        "${storage!!.used / 1024 / 1024} MB / ${storage!!.total / 1024 / 1024} MB" else ""
+
+    /** 与主线 DeviceInfoActivity.addField 一致：敏感项点击切换明文，长按任意项复制完整值。 */
+    fun ui.feice.mochi.list.MochiListSectionScope.infoRow(
+        key: String, label: String, raw: String, sensitive: Boolean = false,
+    ) {
+        row(key) {
+            MochiListRow(
+                title = label,
+                value = display(key, raw, sensitive),
+                modifier = Modifier.combinedClickable(
+                    onClick = {
+                        if (sensitive) {
+                            revealed = if (revealed.contains(key)) revealed - key else revealed + key
+                        } else {
+                            copyIfAny(raw)
+                        }
+                    },
+                    onLongClick = { copyIfAny(raw) },
+                ),
+            )
+        }
+    }
 
     MochiLazyLargeTitleScaffold(
-        title = "设备信息",
+        title = context.getString(R.string.devinfo_title),
         listState = NextNav.listStateFor("deviceinfo"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
-        mochiListSection(key = "base") {
-            row("name") { MochiListRow(title = "名称", trailing = { ui.feice.mochi.basic.Text(NextLinkManager.activeName().ifEmpty { "—" }) }) }
-            row("mac") { MochiListRow(title = "地址", trailing = { ui.feice.mochi.basic.Text(entry?.mac ?: "—") }) }
-            row("transport") { MochiListRow(title = "传输方式", trailing = { ui.feice.mochi.basic.Text(entry?.transportKind ?: "—") }) }
-            row("model") { MochiListRow(title = "型号", trailing = { ui.feice.mochi.basic.Text(na(info?.model)) }) }
-            row("product") { MochiListRow(title = "产品", trailing = { ui.feice.mochi.basic.Text(na(info?.productDevice)) }) }
-            row("fw") { MochiListRow(title = "固件版本", trailing = { ui.feice.mochi.basic.Text(na(info?.firmwareVersion)) }) }
-            row("serial") { MochiListRow(title = "序列号", trailing = { ui.feice.mochi.basic.Text(na(info?.serialNumber)) }) }
-            row("imei") { MochiListRow(title = "IMEI", trailing = { ui.feice.mochi.basic.Text(na(info?.imei)) }) }
-            row("battery") { MochiListRow(title = "电量", trailing = { ui.feice.mochi.basic.Text(if (battery >= 0) "$battery%" else "—") }) }
-            if (storage != null) {
-                val usedMb = storage!!.used / 1024 / 1024
-                val totalMb = storage!!.total / 1024 / 1024
-                row("storage") {
-                    MochiListRow(title = "存储空间", trailing = { ui.feice.mochi.basic.Text("$usedMb MB / $totalMb MB") })
-                }
+        mochiListSection(key = "device") {
+            infoRow("name", context.getString(R.string.devinfo_name), nameRaw)
+            infoRow("model", context.getString(R.string.devinfo_model), modelRaw)
+            infoRow("fw", context.getString(R.string.devinfo_firmware), fwRaw)
+            infoRow("battery", context.getString(R.string.devinfo_battery), batteryRaw)
+            if (storageRaw.isNotEmpty()) infoRow("storage", context.getString(R.string.devinfo_storage), storageRaw)
+        }
+        mochiListSection(key = "identity") {
+            infoRow("serial", context.getString(R.string.devinfo_serial), serialRaw, sensitive = true)
+            infoRow("mac", context.getString(R.string.devinfo_address), macRaw)
+            infoRow("transport", "传输方式", transportRaw)
+            infoRow("auth", context.getString(R.string.devinfo_authkey), authRaw, sensitive = true)
+        }
+        mochiListSection(key = "hint") {
+            row("hint") {
+                ui.feice.mochi.basic.Text(
+                    context.getString(R.string.devinfo_hint),
+                    color = scheme.onSurfaceVariant,
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
             }
         }
     }
 }
 
-// ==================== 应用内 WebView 页（教程 / 提取器） ====================
+// ==================== 应用内 WebView 页（教程 / 提取器，与主线 WebActivity 同逻辑） ====================
+
+/** 内置文件选择器默认定位目录（与主线 WebActivity.WEARABLELOG_DIR 一致）。 */
+private val WEARABLELOG_DIR =
+    android.os.Environment.getExternalStorageDirectory().absolutePath + "/Download/wearablelog"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebShellPage(title: String, url: String) {
     val context = LocalContext.current
     var current by remember { mutableStateOf(url) }
+    var onLocalExtractor by remember { mutableStateOf(false) }
+    var doneReadEnabled by remember { mutableStateOf(false) }
     var filePicker by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    var webRef by remember { mutableStateOf<WebView?>(null) }
+
+    // 与主线 WebActivity.REQ_BUILTIN_PICKER 一致：打开自带文件选择器并定位 /Download/wearablelog
+    val builtinPick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uriStr = if (res.resultCode == android.app.Activity.RESULT_OK)
+            res.data?.getStringExtra(cn.b4qaq.simplefetchdroid.ui.FilePickerActivity.EXTRA_RESULT_URI)
+        else null
+        val results = if (uriStr.isNullOrEmpty()) null else arrayOf(Uri.parse(uriStr))
+        filePicker?.onReceiveValue(results)
+        filePicker = null
+    }
+    val systemPick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         filePicker?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
         filePicker = null
     }
-    val isAuthKeyTutorial = title.contains("AuthKey")
+    val isAuthKeyTutorial = title.contains("AuthKey") || url.contains("AuthKey")
+
+    LaunchedEffect(onLocalExtractor) {
+        if (onLocalExtractor) {
+            doneReadEnabled = false
+            kotlinx.coroutines.delay(5000)
+            doneReadEnabled = true
+            android.widget.Toast.makeText(context, R.string.web_done_read_hint, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openLocalExtractor() {
+        onLocalExtractor = true
+        current = "file:///android_asset/authkey_extractor.html"
+        webRef?.loadUrl(current)
+    }
+
+    fun readClipboardKeyAndReturn() {
+        val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        val raw = cb?.primaryClip?.getItemAt(0)?.text?.toString()
+        if (raw == null) {
+            android.widget.Toast.makeText(context, R.string.web_clipboard_empty, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val key = raw.trim().replace(Regex("0[xX]"), "")
+        if (key.matches(Regex("[0-9a-fA-F]{32}"))) {
+            NextNav.pendingAuthKey = key
+            NextNav.pop()
+        } else {
+            android.widget.Toast.makeText(context, R.string.authkey_clipboard_error, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     MochiLazyLargeTitleScaffold(
         title = title,
@@ -417,12 +562,25 @@ fun WebShellPage(title: String, url: String) {
                                 ): Boolean {
                                     filePicker?.onReceiveValue(null)
                                     filePicker = callback
-                                    pickFile.launch("*/*")
+                                    if (onLocalExtractor) {
+                                        // 提取器页：转内置文件选择器，直接定位到 /Download/wearablelog
+                                        val fp = android.content.Intent(
+                                            context,
+                                            cn.b4qaq.simplefetchdroid.ui.FilePickerActivity::class.java,
+                                        )
+                                        fp.putExtra(
+                                            cn.b4qaq.simplefetchdroid.ui.FilePickerActivity.EXTRA_ROOT,
+                                            WEARABLELOG_DIR,
+                                        )
+                                        builtinPick.launch(fp)
+                                    } else {
+                                        systemPick.launch("*/*")
+                                    }
                                     return true
                                 }
                             }
                             loadUrl(current)
-                        }
+                        }.also { webRef = it }
                     },
                     update = { if (it.url != current) it.loadUrl(current) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -431,20 +589,17 @@ fun WebShellPage(title: String, url: String) {
             if (isAuthKeyTutorial) {
                 row("tools") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        MochiButton(onClick = { current = "file:///android_asset/authkey_extractor.html" }) {
-                            ui.feice.mochi.basic.Text("打开本地 AuthKey 提取器")
-                        }
-                        Row(Modifier.padding(top = 8.dp)) {
-                            MochiButton(onClick = {
-                                val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                val text = cb.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                                val key = text.trim().replace(Regex("0[xX]"), "")
-                                if (key.matches(Regex("[0-9a-fA-F]{32}"))) {
-                                    android.widget.Toast.makeText(context, "剪贴板中检测到 AuthKey，请返回连接页粘贴", android.widget.Toast.LENGTH_LONG).show()
-                                } else {
-                                    android.widget.Toast.makeText(context, "剪贴板中未检测到 32 位 AuthKey", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            }) { ui.feice.mochi.basic.Text("检查剪贴板中的 AuthKey") }
+                        if (!onLocalExtractor) {
+                            MochiButton(onClick = { openLocalExtractor() }) {
+                                ui.feice.mochi.basic.Text(context.getString(R.string.web_done_button))
+                            }
+                        } else {
+                            MochiButton(
+                                onClick = { readClipboardKeyAndReturn() },
+                                enabled = doneReadEnabled,
+                            ) {
+                                ui.feice.mochi.basic.Text(context.getString(R.string.web_done_read_button))
+                            }
                         }
                     }
                 }

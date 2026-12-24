@@ -88,9 +88,15 @@ object NextLinkManager {
     /** 快速绑定流程的互联消息接收者（mac, pkg, text）。 */
     var onBindMessage: ((String, String?, String?) -> Unit)? = null
 
+    /** 快应用上线信号冷却去重（与主线 APP_ONLINE_COOLDOWN_MS 一致）。 */
+    private const val APP_ONLINE_COOLDOWN_MS = 8000L
+    /** 已桥接应用重新握手前的断开延迟（与主线 REBRIDGE_DELAY_MS 一致）。 */
+    private const val REBRIDGE_DELAY_MS = 1500L
+
     private val entries = LinkedHashMap<String, Entry>()
     private val found = LinkedHashMap<String, FoundDevice>()
     private val logs = ArrayDeque<String>()
+    private val lastConnectAt = HashMap<String, Long>()
     private var scannerRef: BleClient? = null
     private var scanAllDevices = false
 
@@ -375,13 +381,7 @@ object NextLinkManager {
 
         override fun onAppOnline(pkg: String) {
             log("快应用上线: $pkg")
-            val e = entryFor(mac)
-            if (e != null && prefs().isAutoBridgeRecentEnabled()
-                && (e.autoBridgePkgs.contains(pkg) || EternalClient.PKG == pkg)
-                && e.bridge.getStatus(pkg) == SfBridge.Status.DISCONNECTED
-            ) {
-                e.bridge.connectApp(pkg)
-            }
+            onAppOnlineFor(mac, pkg)
             bump()
         }
 
@@ -456,6 +456,75 @@ object NextLinkManager {
             out.add(pkg to (if (nm.isEmpty()) pkg else nm))
         }
         return out
+    }
+
+    /** 是否纳入「上线自动桥接」的目标：本设备本次会话已桥接，或持久化「最近应用」列表中的包。 */
+    private fun isAutoBridgeTarget(mac: String, pkg: String): Boolean {
+        val e = entryFor(mac) ?: return false
+        if (e.autoBridgePkgs.contains(pkg)) return true
+        return recentApps().any { it.first == pkg }
+    }
+
+    /** 统一发起快应用连接：记录发起时间，供「快应用上线」信号冷却去重，避免自触发死循环。 */
+    fun connectApp(mac: String, pkg: String) {
+        synchronized(lastConnectAt) { lastConnectAt["$mac|$pkg"] = System.currentTimeMillis() }
+        entryFor(mac)?.bridge?.connectApp(pkg)
+    }
+
+    /** 手动断开某应用的桥接：移出自动重握手集合（与主线 disconnectAppBridge 一致）。 */
+    fun disconnectApp(mac: String, pkg: String) {
+        entryFor(mac)?.autoBridgePkgs?.remove(pkg)
+        entryFor(mac)?.bridge?.disconnectApp(pkg)
+    }
+
+    /** 快应用上线处理（与主线 onAppOnlineFor 一致：天气同步器 / 最近应用自动重握手 + 冷却防抖）。 */
+    private fun onAppOnlineFor(mac: String, pkg: String) {
+        val e = entryFor(mac) ?: return
+        if (!e.session.isAuthed()) return
+        val p = prefs()
+        val now = System.currentTimeMillis()
+        val ck = "$mac|$pkg"
+        val last = synchronized(lastConnectAt) { lastConnectAt[ck] }
+
+        // 天气同步器（moe.mcns.Eternal）：快应用上线自动桥接并连接同步器
+        if (EternalClient.PKG == pkg && p.isEternalAutoSyncOnAppOpen) {
+            if (last != null && now - last < APP_ONLINE_COOLDOWN_MS) return
+            val st = e.bridge.getStatus(pkg)
+            if (st == SfBridge.Status.CONNECTED || st == SfBridge.Status.HANDSHAKING) {
+                // 已桥接（多为应用重启）：就势触发一次同步（内部有 8 秒防抖，不会重复）
+                EternalClient.autoSyncOnAppOpened(appContext, mac)
+            } else {
+                log("天气应用「$pkg」上线且自动同步已开启，主动桥接")
+                connectApp(mac, pkg)
+            }
+            return
+        }
+
+        // 最近连接过的应用（本次会话已桥接 或 持久化「最近应用」）再次上线时处理
+        if (!p.isAutoBridgeRecentEnabled) return
+        if (!isAutoBridgeTarget(mac, pkg)) return
+        if (last != null && now - last < APP_ONLINE_COOLDOWN_MS) {
+            log("检测到「$pkg」上线（本机连接启动后的信号），忽略")
+            return
+        }
+        synchronized(lastConnectAt) { lastConnectAt[ck] = now }
+        val st = e.bridge.getStatus(pkg)
+        if (st == SfBridge.Status.CONNECTED || st == SfBridge.Status.HANDSHAKING) {
+            log("检测到「$pkg」上线，刷新桥接（先断开）")
+            e.bridge.disconnectApp(pkg)
+            main.postDelayed({
+                val cur = entryFor(mac) ?: return@postDelayed
+                if (!cur.session.isAuthed()) return@postDelayed
+                if (!isAutoBridgeTarget(mac, pkg)) return@postDelayed
+                val s = cur.bridge.getStatus(pkg)
+                if (s == SfBridge.Status.CONNECTED || s == SfBridge.Status.HANDSHAKING) return@postDelayed
+                log("${REBRIDGE_DELAY_MS}ms 后重新握手「$pkg」")
+                connectApp(mac, pkg)
+            }, REBRIDGE_DELAY_MS)
+        } else {
+            log("检测到「$pkg」上线且未桥接，自动桥接")
+            connectApp(mac, pkg)
+        }
     }
 
     /** 某台设备断开：SPP 回退 → 自动重连决策 → 清理注册表。 */

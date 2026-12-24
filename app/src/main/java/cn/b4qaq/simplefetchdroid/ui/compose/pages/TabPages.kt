@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +65,9 @@ fun RequestsLogsPage(rev: Int, logRev: Int) {
     // 以 rev/logRev 为 key 生成快照并作为内容参数传入，保证新请求 / 新日志立即重组刷新
     val requests = remember(rev) { NextLinkManager.activeBridge()?.getRequests() ?: emptyList() }
     val logLines = remember(logRev) { NextLinkManager.logsSnapshot() }
+    val bottomInset = with(androidx.compose.ui.platform.LocalDensity.current) {
+        WindowInsets.systemBars.getBottom(this).toDp()
+    }
 
     MochiLazyLargeTitleScaffold(title = "请求&日志", listState = NextNav.listStateFor("requests")) {
         mochiListSection(key = "switch") {
@@ -86,6 +90,9 @@ fun RequestsLogsPage(rev: Int, logRev: Int) {
             RequestsContent(requests = requests, filter = reqFilter, onFilter = { reqFilter = it }, context = context)
         } else {
             LogsContent(lines = logLines, showFile = showFile, onShowFile = { showFile = it }, context = context)
+        }
+        mochiListSection(key = "bottom_spacer") {
+            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
         }
     }
 }

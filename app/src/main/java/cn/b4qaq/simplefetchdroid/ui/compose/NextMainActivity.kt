@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,6 +114,10 @@ object NextNav {
     var accountTargetUrl by mutableStateOf("")
     /** 一键绑定 / 前往用户中心绑定流程中，账号页顶栏显示「我已完成」。 */
     var bindFlowActive by mutableStateOf(false)
+    /** AuthKey 提取器回传的剪贴板 AuthKey 与目标设备（与主线 pendingAuthKeyDevice 一致）。 */
+    var pendingAuthKey by mutableStateOf("")
+    var pendingAuthKeyMac by mutableStateOf("")
+    var pendingAuthKeyName by mutableStateOf("")
 
     /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
     var themeController by mutableStateOf<ThemeController?>(null)
@@ -161,6 +167,9 @@ object NextNav {
         navOp = 0
         accountTargetUrl = ""
         bindFlowActive = false
+        pendingAuthKey = ""
+        pendingAuthKeyMac = ""
+        pendingAuthKeyName = ""
         synchronized(listStates) { listStates.clear() }
         for (st in tabStacks) st.clear()
     }
@@ -266,8 +275,10 @@ private fun AppRoot() {
 
     // 整屏底色与主题同步，切页淡入淡出时不会露出白色窗口背景
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
+        // 底栏背后保持透明：内容延伸至屏幕底部，由各根页面底部留白避开胶囊，
+        // 不再用 padding 截断出一条纯黑遮挡带
         Box(
-            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 96.dp + bottomInset else bottomInset),
+            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
             // 与主线打开 / 关闭二级页的滑入淡入、滑出淡出动效一致
             AnimatedContent(
@@ -395,6 +406,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
     val batteryResolved = entry?.batteryResolved == true
     val batteryQueryBusy = entry?.batteryQueryBusy == true
     val recentApps = remember(rev, logRev) { NextLinkManager.recentApps() }
+    val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
 
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
 
@@ -480,20 +492,18 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
             if (authed) {
                 row("info_name") {
-                    MochiListRow(title = "设备名称", trailing = { Text(if (name.isNotEmpty()) name else (entry?.name ?: "—")) })
+                    MochiListRow(title = "设备名称", value = if (name.isNotEmpty()) name else (entry?.name ?: "—"))
                 }
                 row("info_transport") {
-                    MochiListRow(title = "传输方式", trailing = { Text(entry?.transportKind ?: "—") })
+                    MochiListRow(title = "传输方式", value = entry?.transportKind ?: "—")
                 }
                 row("info_battery") {
                     MochiListRow(
                         title = "电量",
-                        trailing = {
-                            Text(if (battery >= 0) "$battery%"
-                            else if (batteryQueryBusy) "查询中…"
-                            else if (batteryResolved) "未知"
-                            else "未查询")
-                        },
+                        value = if (battery >= 0) "$battery%"
+                        else if (batteryQueryBusy) "查询中…"
+                        else if (batteryResolved) "未知"
+                        else "未查询",
                         onClick = { NextLinkManager.refreshBattery() },
                     )
                 }
@@ -550,9 +560,8 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                             title = nm,
                             subtitle = pkg + "\n● 已成功桥接 · 点击重连",
                             onClick = {
-                                val b = NextLinkManager.activeBridge()
-                                if (b != null && authed) {
-                                    b.connectApp(pkg)
+                                if (NextLinkManager.activeBridge() != null && authed) {
+                                    NextLinkManager.connectApp(NextLinkManager.activeMac, pkg)
                                     toast("正在桥接: $nm")
                                 } else {
                                     toast("设备未连接，请先连接设备")
@@ -621,9 +630,13 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             row("version") {
                 MochiListRow(
                     title = "版本",
-                    trailing = { Text("v${BuildConfig.VERSION_NAME}") },
+                    value = "v${BuildConfig.VERSION_NAME}",
                 )
             }
+        }
+        // 底部留白：让最后一项可滚到胶囊上方，同时内容可透过底栏背后
+        mochiListSection(key = "bottom_spacer") {
+            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
         }
     }
     if (showBind) BindDialog { showBind = false }
