@@ -94,6 +94,7 @@ fun DevicesPage(activity: NextMainActivity) {
 
     MochiLazyLargeTitleScaffold(
         title = "连接设备",
+        listState = NextNav.listStateFor("devices"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         mochiListSection(key = "scan") {
@@ -350,6 +351,7 @@ fun DeviceInfoPage() {
 
     MochiLazyLargeTitleScaffold(
         title = "设备信息",
+        listState = NextNav.listStateFor("deviceinfo"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         mochiListSection(key = "base") {
@@ -389,6 +391,7 @@ fun WebShellPage(title: String, url: String) {
 
     MochiLazyLargeTitleScaffold(
         title = title,
+        listState = NextNav.listStateFor("webshell"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         mochiListSection(key = "web") {

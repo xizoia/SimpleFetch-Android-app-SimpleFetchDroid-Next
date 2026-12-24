@@ -103,7 +103,7 @@ fun SettingsNextPage() {
     val stats = p.stats
     val statsText = "总请求 ${stats[0]} · 成功 ${stats[1]} · 失败 ${stats[2]}"
 
-    MochiLazyLargeTitleScaffold(title = "设置") {
+    MochiLazyLargeTitleScaffold(title = "设置", listState = NextNav.listStateFor("settings")) {
         valueRow(
             key = "scheme", title = "外观模式",
             value = when (scheme) { ColorSchemeMode.Light -> "浅色"; ColorSchemeMode.Dark -> "深色"; else -> "跟随系统" },
@@ -260,6 +260,7 @@ fun NotificationSyncPage() {
 
     MochiLazyLargeTitleScaffold(
         title = "通知同步",
+        listState = NextNav.listStateFor("notifsync"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         toggleRow(

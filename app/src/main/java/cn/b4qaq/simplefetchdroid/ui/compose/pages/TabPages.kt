@@ -65,7 +65,7 @@ fun RequestsLogsPage(rev: Int, logRev: Int) {
     val requests = remember(rev) { NextLinkManager.activeBridge()?.getRequests() ?: emptyList() }
     val logLines = remember(logRev) { NextLinkManager.logsSnapshot() }
 
-    MochiLazyLargeTitleScaffold(title = "请求&日志") {
+    MochiLazyLargeTitleScaffold(title = "请求&日志", listState = NextNav.listStateFor("requests")) {
         mochiListSection(key = "switch") {
             row("mode_req") {
                 MochiListRow(
@@ -308,6 +308,7 @@ fun SyncerPickerPage() {
 
     MochiLazyLargeTitleScaffold(
         title = "设备上应用同步器",
+        listState = NextNav.listStateFor("syncerpicker"),
         navigationIcon = { NextBackButton { NextNav.pop() } },
     ) {
         mochiListSection(key = "syncers") {

@@ -172,7 +172,7 @@ fun FileDropPage() {
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "文件投送", navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = "文件投送", listState = NextNav.listStateFor("filedrop"), navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(selectedMac) { selectedMac = it }
         mochiListSection(key = "mode") {
             row("reliable") {
@@ -221,6 +221,7 @@ fun FileDropPage() {
                 )
             }
             row("del_btn") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 MochiButton(onClick = {
                     val fn = deleteName.trim()
                     if (fn.isEmpty()) { toast(context, "请输入文件名"); return@MochiButton }
@@ -235,6 +236,7 @@ fun FileDropPage() {
                         }
                     }
                 }) { Text("删除设备上的文件") }
+                }
             }
         }
         mochiListSection(key = "logs") {
@@ -263,7 +265,7 @@ fun WsBridgePage() {
 
     fun appendLog(l: String) { logs.add(l); while (logs.size > 300) logs.removeAt(0) }
 
-    MochiLazyLargeTitleScaffold(title = "WS 消息上屏", navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = "WS 消息上屏", listState = NextNav.listStateFor("wsbridge"), navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(selectedMac) { selectedMac = it }
         mochiListSection(key = "ws") {
             row("url") {
@@ -499,7 +501,7 @@ fun InstallPage() {
         if (logText.isNotEmpty()) logScroll.animateScrollTo(logScroll.maxValue)
     }
 
-    MochiLazyLargeTitleScaffold(title = context.getString(R.string.install_title), navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = context.getString(R.string.install_title), listState = NextNav.listStateFor("install"), navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(targetState.value) { targetState.value = it }
         mochiListSection(key = "install_actions") {
             // 四个按钮放进同一个 Column 并留出明确间距，避免列表行高与胶囊按钮高度相撞导致视觉重叠
@@ -625,7 +627,7 @@ fun AppBridgePage() {
         q.isEmpty() || (it.appName ?: "").lowercase().contains(q) || (it.packageName ?: "").lowercase().contains(q)
     }
 
-    MochiLazyLargeTitleScaffold(title = "应用桥接", navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = "应用桥接", listState = NextNav.listStateFor("appbridge"), navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "search") {
             row("search_box") {
                 Column(
@@ -741,11 +743,13 @@ fun ManagePage() {
         }
     }
 
-    MochiLazyLargeTitleScaffold(title = "应用与表盘", navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = "应用与表盘", listState = NextNav.listStateFor("manage"), navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "tabs") {
             row("refresh") {
-                MochiButton(onClick = { loadAll() }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    Text(if (busy) "处理中…" else "刷新列表")
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    MochiButton(onClick = { loadAll() }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (busy) "处理中…" else "刷新列表")
+                    }
                 }
             }
             for ((idx, label) in listOf("表盘", "应用", "模块").withIndex()) {
@@ -864,7 +868,7 @@ fun LogsPage() {
     val logRev = NextLinkManager.logRev
     var showFile by remember { mutableStateOf(false) }
 
-    MochiLazyLargeTitleScaffold(title = "运行日志", navigationIcon = { NextBackIcon() }) {
+    MochiLazyLargeTitleScaffold(title = "运行日志", listState = NextNav.listStateFor("logs"), navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "live") {
             row("live") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {

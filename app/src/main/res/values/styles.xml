@@ -21,6 +21,15 @@
 
     <style name="AppTheme" parent="AppTheme.Base" />
 
+    <!-- SF Next（Mochi Compose）：透明系统栏 + 深色窗口底色，避免深色模式切页/底栏露出白底 -->
+    <style name="NextAppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF101114</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
     <!-- 弹窗主题：跟随系统深浅；亮色取白色背景，避免亮色模式下弹窗仍是暗色 -->
     <style name="AppTheme.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorPrimary">@color/md_primary</item>

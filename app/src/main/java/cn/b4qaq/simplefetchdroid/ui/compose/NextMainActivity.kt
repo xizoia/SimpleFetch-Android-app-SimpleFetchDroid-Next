@@ -15,21 +15,15 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -38,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -46,9 +39,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
 import cn.b4qaq.simplefetchdroid.BuildConfig
@@ -69,6 +63,8 @@ import cn.b4qaq.simplefetchdroid.ui.compose.pages.SyncerPickerPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.WebShellPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.WsBridgePage
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiTabBar
+import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
@@ -120,6 +116,11 @@ object NextNav {
     /** 当前主题控制器（设置页切换外观时替换触发全局换肤）。 */
     var themeController by mutableStateOf<ThemeController?>(null)
 
+    /** 每个页面的列表滚动状态：进入二级页或切 Tab 后返回，保留原滚动位置。 */
+    private val listStates = HashMap<String, LazyListState>()
+    fun listStateFor(key: String): LazyListState =
+        synchronized(listStates) { listStates.getOrPut(key) { LazyListState() } }
+
     fun applyTheme(mode: ColorSchemeMode) {
         themeController = ThemeController(mode, Color(0xFF3D7DFE))
     }
@@ -160,6 +161,7 @@ object NextNav {
         navOp = 0
         accountTargetUrl = ""
         bindFlowActive = false
+        synchronized(listStates) { listStates.clear() }
         for (st in tabStacks) st.clear()
     }
 }
@@ -175,6 +177,8 @@ class NextMainActivity : ComponentActivity() {
         NextLinkManager.init(applicationContext)
         // 仅在首次创建时复位导航；权限弹窗/系统设置返回导致的重建不丢失二级页位置
         if (savedInstanceState == null) NextNav.reset()
+        // 窗口底色跟随深浅模式，避免切换页面/底栏时露出浅色窗口背景
+        syncWindowBackground()
         setContent {
             val initial = remember { ThemeController(NextTheme.schemeMode(this), keyColor = Color(0xFF3D7DFE)) }
             if (NextNav.themeController == null) NextNav.themeController = initial
@@ -183,6 +187,21 @@ class NextMainActivity : ComponentActivity() {
                 AppRoot()
             }
         }
+    }
+
+    /** 将窗口底色与当前主题一致，杜绝深色模式下的白闪与白线。 */
+    fun syncWindowBackground() {
+        val dark = when (NextNav.themeController?.colorSchemeMode ?: NextTheme.schemeMode(this)) {
+            ui.feice.mochi.theme.ColorSchemeMode.Light -> false
+            ui.feice.mochi.theme.ColorSchemeMode.Dark -> true
+            else -> resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        val bg = if (dark) 0xFF111214.toInt() else 0xFFF7F8FA.toInt()
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg))
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
     }
 
     fun requestLinkPermissions() {
@@ -208,14 +227,47 @@ private fun AppRoot() {
     val logRev = NextLinkManager.logRev
     val tab = NextNav.tab
     val screen = NextNav.current()
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: ui.feice.mochi.theme.darkColorScheme(Color(0xFF3D7DFE))
     val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
     val showBottomBar = !NextNav.hideBottomBar && !NextNav.hasSubPage()
 
+    DisposableEffect(scheme.isDark) {
+        activity.syncWindowBackground()
+        onDispose { }
+    }
+
     BackHandler(enabled = NextNav.canBack()) { NextNav.onBack() }
 
-    Box(Modifier.fillMaxSize()) {
+    val tabItems = remember {
+        persistentListOf(
+            MochiTabItem(
+                label = NextTab.HOME.label,
+                icon = { tint -> NextTabIcon(0, false, tint) },
+                selectedIcon = { tint -> NextTabIcon(0, true, tint) },
+            ),
+            MochiTabItem(
+                label = NextTab.REQUESTS.label,
+                icon = { tint -> NextTabIcon(1, false, tint) },
+                selectedIcon = { tint -> NextTabIcon(1, true, tint) },
+            ),
+            MochiTabItem(
+                label = NextTab.ACCOUNT.label,
+                icon = { tint -> NextTabIcon(2, false, tint) },
+                selectedIcon = { tint -> NextTabIcon(2, true, tint) },
+            ),
+            MochiTabItem(
+                label = NextTab.SETTINGS.label,
+                icon = { tint -> NextTabIcon(3, false, tint) },
+                selectedIcon = { tint -> NextTabIcon(3, true, tint) },
+            ),
+        )
+    }
+
+    // 整屏底色与主题同步，切页淡入淡出时不会露出白色窗口背景
+    Box(Modifier.fillMaxSize().background(scheme.surface)) {
         Box(
-            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 72.dp + bottomInset else bottomInset),
+            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 96.dp + bottomInset else bottomInset),
         ) {
             // 与主线打开 / 关闭二级页的滑入淡入、滑出淡出动效一致
             AnimatedContent(
@@ -251,59 +303,29 @@ private fun AppRoot() {
             }
         }
         if (showBottomBar) {
-            NextBottomTabBar(
-                selected = tab,
+            MochiTabBar(
+                selectedIndex = tab,
                 onSelect = { NextNav.select(it) },
-                modifier = Modifier.align(Alignment.BottomCenter),
-                bottomInset = bottomInset,
-            )
-        }
-    }
-}
-
-/** Mochi 风格底部四 Tab 栏（首页 / 请求&日志 / 账号 / 设置）。 */
-@Composable
-private fun NextBottomTabBar(
-    selected: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    bottomInset: androidx.compose.ui.unit.Dp,
-) {
-    val scheme = NextNav.themeController?.currentColorScheme() ?: ui.feice.mochi.theme.darkColorScheme(Color(0xFF3D7DFE))
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(scheme.surfaceContainer)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .padding(bottom = bottomInset),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NextTab.entries.forEachIndexed { idx, tab ->
-            val active = idx == selected
-            val fg = if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariant
-            Column(
+                items = tabItems,
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (active) scheme.primaryContainer else Color.Transparent)
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 7.dp, horizontal = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                NextTabIcon(idx, active, fg)
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    tab.label,
-                    color = fg,
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    maxLines = 1,
-                )
-            }
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp),
+                // 深色模式使用纯色融球胶囊，避免玻璃采样在深色内容上出现白边/白条
+                material = null,
+                onReselect = { idx ->
+                    val key = when (idx) {
+                        0 -> "home"
+                        1 -> "requests"
+                        3 -> "settings"
+                        else -> ""
+                    }
+                    if (key.isNotEmpty()) {
+                        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                            try { NextNav.listStateFor(key).animateScrollToItem(0) } catch (_: Exception) { }
+                        }
+                    }
+                },
+            )
         }
     }
 }
@@ -378,6 +400,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
 
     MochiLazyLargeTitleScaffold(
         title = "SF Next",
+        listState = NextNav.listStateFor("home"),
         actions = {
             MochiButton(onClick = { NextNav.push(Screen.Logs) }) { Text("设备日志") }
         },
@@ -475,7 +498,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                     )
                 }
                 row("info_refresh") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         MochiButton(
                             onClick = { NextLinkManager.refreshBattery() },
                             modifier = Modifier.fillMaxWidth(),
