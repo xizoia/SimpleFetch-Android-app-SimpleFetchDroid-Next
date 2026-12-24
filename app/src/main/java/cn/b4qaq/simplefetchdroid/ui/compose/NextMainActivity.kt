@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.systemBars
 import cn.b4qaq.simplefetchdroid.BuildConfig
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountTabPage
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountWebHost
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.BindDialog
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AppBridgePage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.DevicesPage
@@ -212,6 +213,11 @@ class NextMainActivity : ComponentActivity() {
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg))
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) AccountWebHost.releaseOnFinish()
+        super.onDestroy()
     }
 
     fun requestLinkPermissions() {

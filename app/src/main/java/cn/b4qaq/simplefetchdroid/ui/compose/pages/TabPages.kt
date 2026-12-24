@@ -201,7 +201,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
 // ==================== Tab 2：账号（全屏内置浏览器，WebView 实例常驻不随切页刷新） ====================
 
 /** 账号页 WebView 全局保活：切 Tab / 进二级页只重新挂载原视图，不重建、不重新 loadUrl。 */
-private object AccountWebHost {
+object AccountWebHost {
     var web: WebView? = null
     var currentUrl by mutableStateOf(AccountPage.ACCOUNT_URL)
     var loading by mutableStateOf(false)
@@ -247,6 +247,12 @@ private object AccountWebHost {
 
     fun target(url: String) { web?.loadUrl(url) }
     fun refresh() { web?.reload() }
+
+    /** 仅在 Activity 真正退出时释放，切 Tab / 配置变化不销毁 WebView。 */
+    fun releaseOnFinish() {
+        try { web?.destroy() } catch (_: Exception) { }
+        web = null
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
