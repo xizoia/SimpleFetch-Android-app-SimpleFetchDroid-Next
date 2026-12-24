@@ -12,8 +12,8 @@ android {
         applicationId = "cn.b4qaq.simplefetchdroid.next"
         minSdk = 24
         targetSdk = 36
-        versionCode = 228
-        versionName = "1.5.221-sfnext-full"
+        versionCode = 229
+        versionName = "1.5.222-sfnext-full"
     }
 
     signingConfigs {

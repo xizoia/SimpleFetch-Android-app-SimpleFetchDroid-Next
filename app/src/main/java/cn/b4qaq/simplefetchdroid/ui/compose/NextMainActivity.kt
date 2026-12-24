@@ -247,10 +247,14 @@ private fun AppRoot() {
         ?: ui.feice.mochi.theme.darkColorScheme(Color(0xFF3D7DFE))
     val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
     val showBottomBar = !NextNav.hideBottomBar && !NextNav.hasSubPage()
-    // Mochi MochiPageTransition.MaterialSharedAxisX：smooth(460) 与 36.dp 水平共享轴位移
+    // Mochi MochiPageTransition.MaterialSharedAxisX：进入子页用 smooth(460) 与 36.dp 水平共享轴位移；
+    // 返回（尤其二级页回首页）用更快弹簧以贴近主线返回手感
     val sharedAxisSlide = remember { MochiSprings.smooth<androidx.compose.ui.unit.IntOffset>(460) }
     val sharedAxisFade = remember { MochiSprings.smooth<Float>(460) }
+    val backSlide = remember { MochiSprings.smooth<androidx.compose.ui.unit.IntOffset>(180) }
+    val backFade = remember { MochiSprings.smooth<Float>(180) }
     val sharedAxisPx = with(LocalDensity.current) { 36.dp.toPx().toInt() }
+    val backPx = with(LocalDensity.current) { 20.dp.toPx().toInt() }
 
     DisposableEffect(scheme.isDark) {
         activity.syncWindowBackground()
@@ -298,9 +302,9 @@ private fun AppRoot() {
                     when (NextNav.navOp) {
                         1 -> (slideInHorizontally(sharedAxisSlide) { sharedAxisPx } + fadeIn(sharedAxisFade)) togetherWith
                                 (slideOutHorizontally(sharedAxisSlide) { -sharedAxisPx } + fadeOut(sharedAxisFade))
-                        -1 -> (slideInHorizontally(sharedAxisSlide) { -sharedAxisPx } + fadeIn(sharedAxisFade)) togetherWith
-                                (slideOutHorizontally(sharedAxisSlide) { sharedAxisPx } + fadeOut(sharedAxisFade))
-                        else -> fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                        -1 -> (slideInHorizontally(backSlide) { -backPx } + fadeIn(backFade)) togetherWith
+                                (slideOutHorizontally(backSlide) { backPx } + fadeOut(backFade))
+                        else -> fadeIn(tween(100)) togetherWith fadeOut(tween(100))
                     }
                 },
                 label = "next_nav",
@@ -430,15 +434,17 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             MochiButton(onClick = { NextNav.push(Screen.Logs) }) { Text("设备日志") }
         },
     ) {
-        // 顶部状态与统计
+        // 顶部状态与统计（设备名全宽不截断）
         mochiListSection(key = "top") {
             row("status") {
-                MochiListRow(
+                val statusName = if (name.isNotEmpty()) name else (entry?.name ?: "设备")
+                MochiWideValueRow(
                     title = when {
-                        authed -> "已连接 · ${if (name.isNotEmpty()) name else (entry?.name ?: "设备")}"
+                        authed -> "已连接"
                         connecting -> "连接中…"
                         else -> "未连接"
                     },
+                    value = if (authed) statusName else "",
                     subtitle = "总请求 %d · 成功 %d · 失败 %d".format(
                         stats.getOrElse(1) { 0L }, stats.getOrElse(2) { 0L }, stats.getOrElse(3) { 0L }
                     ),
@@ -505,7 +511,10 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
             if (authed) {
                 row("info_name") {
-                    MochiListRow(title = "设备名称", value = if (name.isNotEmpty()) name else (entry?.name ?: "—"))
+                    MochiWideValueRow(
+                        title = "设备名称",
+                        value = if (name.isNotEmpty()) name else (entry?.name ?: "—"),
+                    )
                 }
                 row("info_transport") {
                     MochiListRow(title = "传输方式", value = entry?.transportKind ?: "—")

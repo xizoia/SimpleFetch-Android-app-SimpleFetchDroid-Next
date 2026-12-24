@@ -52,10 +52,13 @@ import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiDownloadButton
+import ui.feice.mochi.basic.MochiDownloadState
 import ui.feice.mochi.basic.MochiLogView
 import ui.feice.mochi.basic.MochiLogViewColors
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.list.MochiListDisclosure
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
@@ -603,6 +606,9 @@ fun AppBridgePage() {
     val context = LocalContext.current
     val rev = NextLinkManager.rev
     var query by remember { mutableStateOf("") }
+    var pendingPkg by remember { mutableStateOf("") }
+    var expandedPkg by remember { mutableStateOf("") }
+    var resultText by remember { mutableStateOf("") }
     val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
     val bridge = NextLinkManager.activeBridge()
     val apps: List<Wear.AppItem> = remember(rev) {
@@ -612,6 +618,20 @@ fun AppBridgePage() {
     val q = query.trim().lowercase()
     val filtered = apps.filter {
         q.isEmpty() || (it.appName ?: "").lowercase().contains(q) || (it.packageName ?: "").lowercase().contains(q)
+    }
+
+    // 握手结束（成功/失败/超时）后结束按钮内转圈，并在展开内容左侧呈现结果
+    LaunchedEffect(rev, pendingPkg) {
+        if (pendingPkg.isEmpty()) return@LaunchedEffect
+        val st = bridge?.getStatus(pendingPkg)
+        if (st == SfBridge.Status.CONNECTED || st == SfBridge.Status.FAILED || st == SfBridge.Status.DISCONNECTED) {
+            resultText = when (st) {
+                SfBridge.Status.CONNECTED -> "连接成功"
+                SfBridge.Status.FAILED -> "连接失败"
+                else -> "未连接"
+            }
+            pendingPkg = ""
+        }
     }
 
     MochiLazyLargeTitleScaffold(title = "应用桥接", listState = NextNav.listStateFor("appbridge"), navigationIcon = { NextBackIcon() }) {
@@ -639,34 +659,60 @@ fun AppBridgePage() {
                 row("empty") { MochiListRow(title = "暂无快应用") }
             } else {
                 for (a in filtered) {
-                    val status = bridge?.getStatus(a.packageName) ?: SfBridge.Status.DISCONNECTED
-                    row("app_" + a.packageName) {
-                        MochiListRow(
-                            title = if (a.appName.isNullOrEmpty()) a.packageName else a.appName,
-                            subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + a.packageName,
-                            trailing = {
-                                Box(Modifier.padding(start = 8.dp)) {
-                                ActionButton(
-                                    label = when (status) {
-                                        SfBridge.Status.CONNECTED -> context.getString(R.string.disconnect)
-                                        SfBridge.Status.HANDSHAKING -> context.getString(R.string.handshaking)
-                                        SfBridge.Status.FAILED -> context.getString(R.string.retry)
-                                        else -> context.getString(R.string.connect)
-                                    },
-                                    onClick = {
-                                        if (NextLinkManager.activeBridge() == null) return@ActionButton
-                                        val mac = NextLinkManager.activeMac
-                                        val pkg = a.packageName
-                                        when (status) {
-                                            SfBridge.Status.CONNECTED -> NextLinkManager.disconnectApp(mac, pkg)
-                                            SfBridge.Status.HANDSHAKING -> { }
-                                            else -> {
-                                                NextLinkManager.entryFor(mac)?.autoBridgePkgs?.add(pkg)
-                                                NextLinkManager.connectApp(mac, pkg)
+                    val pkg = a.packageName
+                    val status = bridge?.getStatus(pkg) ?: SfBridge.Status.DISCONNECTED
+                    val spinning = pendingPkg == pkg || status == SfBridge.Status.HANDSHAKING
+                    val statusLabel = when {
+                        spinning -> context.getString(R.string.handshaking)
+                        status == SfBridge.Status.CONNECTED -> "已连接"
+                        status == SfBridge.Status.FAILED -> "连接失败"
+                        else -> "未连接"
+                    }
+                    row("app_$pkg") {
+                        MochiListDisclosure(
+                            title = if (a.appName.isNullOrEmpty()) pkg else a.appName,
+                            subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + pkg,
+                            value = statusLabel,
+                            expanded = expandedPkg == pkg,
+                            onExpandedChange = { open -> expandedPkg = if (open) pkg else "" },
+                            content = {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (spinning) "正在连接…" else if (expandedPkg == pkg && resultText.isNotEmpty()) resultText else statusLabel,
+                                        color = NextNav.themeController?.currentColorScheme()?.onSurfaceVariant
+                                            ?: Color(0xFF9AA0A6),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    MochiDownloadButton(
+                                        state = when {
+                                            spinning -> MochiDownloadState.Waiting
+                                            status == SfBridge.Status.CONNECTED -> MochiDownloadState.Done
+                                            else -> MochiDownloadState.Idle
+                                        },
+                                        label = context.getString(R.string.connect),
+                                        doneLabel = context.getString(R.string.disconnect),
+                                        onClick = {
+                                            if (NextLinkManager.activeBridge() == null) return@MochiDownloadButton
+                                            val mac = NextLinkManager.activeMac
+                                            when (status) {
+                                                SfBridge.Status.CONNECTED -> {
+                                                    NextLinkManager.disconnectApp(mac, pkg)
+                                                    resultText = "已断开"
+                                                }
+                                                SfBridge.Status.HANDSHAKING -> { }
+                                                else -> {
+                                                    expandedPkg = pkg
+                                                    resultText = ""
+                                                    pendingPkg = pkg
+                                                    NextLinkManager.entryFor(mac)?.autoBridgePkgs?.add(pkg)
+                                                    NextLinkManager.connectApp(mac, pkg)
+                                                }
                                             }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
                                 }
                             },
                         )
@@ -844,15 +890,48 @@ fun ManagePage() {
     }
 }
 
-// ==================== 运行日志 ====================
+// ==================== 设备日志（与主线 LogsActivity 一致：闪退日志 / 本应用日志 / 手环日志） ====================
 
 @Composable
 fun LogsPage() {
     val context = LocalContext.current
     val logRev = NextLinkManager.logRev
     var showFile by remember { mutableStateOf(false) }
+    var readResult by remember { mutableStateOf("") }
 
-    MochiLazyLargeTitleScaffold(title = "运行日志", listState = NextNav.listStateFor("logs"), navigationIcon = { NextBackIcon() }) {
+    fun readAsync(crash: Boolean) {
+        readResult = "读取中…"
+        pool.execute {
+            val text = if (crash) readCrashLogsText(context) else readAppLogsText(context)
+            Handler(Looper.getMainLooper()).post {
+                readResult = text
+                toast(context, context.getString(
+                    if (crash) R.string.log_ready_crash else R.string.log_ready_app
+                ))
+            }
+        }
+    }
+
+    MochiLazyLargeTitleScaffold(title = "设备日志", listState = NextNav.listStateFor("logs"), navigationIcon = { NextBackIcon() }) {
+        mochiListSection(key = "read") {
+            row("read_crash") {
+                MochiListRow(title = "读取闪退日志", chevron = true, onClick = { readAsync(true) })
+            }
+            row("read_app") {
+                MochiListRow(title = "读取本应用日志", chevron = true, onClick = { readAsync(false) })
+            }
+        }
+        if (readResult.isNotEmpty()) {
+            mochiListSection(key = "result") {
+                row("result_content") {
+                    MochiLogView(
+                        lines = readResult.lines().takeLast(600).map { it.ifEmpty { " " } }.toImmutableList(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        followTail = false,
+                    )
+                }
+            }
+        }
         mochiListSection(key = "live") {
             row("live") {
                 val lines = NextLinkManager.logsSnapshot()
@@ -889,4 +968,60 @@ fun LogsPage() {
             }
         }
     }
+}
+
+/** 与 LogsActivity.readCrashLogs 一致：崩溃文件（新→旧）+ 本进程 logcat。 */
+private fun readCrashLogsText(context: android.content.Context): String {
+    val sb = StringBuilder("========== 闪退日志（Crash）==========\n")
+    val dir = cn.b4qaq.simplefetchdroid.util.CrashReporter.crashDir(context)
+    val files = dir.listFiles { _, name -> name.startsWith("crash_") && name.endsWith(".log") }
+    if (files.isNullOrEmpty()) {
+        sb.append("\n").append(context.getString(R.string.log_crash_none)).append('\n')
+    } else {
+        for (f in files.sortedByDescending { it.name }) {
+            sb.append("\n----- ").append(f.name).append(" -----\n")
+            sb.append(readTextFile(f))
+        }
+    }
+    sb.append("\n========== 本进程运行日志（logcat）==========\n")
+    sb.append(runOwnLogcat())
+    return sb.toString()
+}
+
+/** 与 LogsActivity.readAppLogs 一致：应用信息 + 本进程 logcat。 */
+private fun readAppLogsText(context: android.content.Context): String {
+    val sb = StringBuilder("========== 应用日志（App）==========\n")
+    sb.append("应用      : ").append(cn.b4qaq.simplefetchdroid.BuildConfig.APPLICATION_ID)
+        .append("  v").append(cn.b4qaq.simplefetchdroid.BuildConfig.VERSION_NAME)
+        .append(" (").append(cn.b4qaq.simplefetchdroid.BuildConfig.VERSION_CODE).append(")\n")
+    sb.append("\n========== 本进程日志（logcat）==========\n")
+    sb.append(runOwnLogcat())
+    return sb.toString()
+}
+
+private fun runOwnLogcat(): String {
+    return try {
+        val p = Runtime.getRuntime().exec(
+            arrayOf("logcat", "-d", "-v", "time", "--pid", android.os.Process.myPid().toString())
+        )
+        val sw = java.io.StringWriter()
+        p.inputStream.use { ins ->
+            val buf = ByteArray(4096)
+            var n: Int
+            while (ins.read(buf).also { n = it } > 0) {
+                sw.write(String(buf, 0, n, Charsets.UTF_8))
+            }
+        }
+        p.waitFor()
+        val out = sw.toString()
+        if (out.isEmpty()) "（无日志，或系统未授权读取本应用日志）\n" else out
+    } catch (e: Exception) {
+        "执行失败: ${e.message}\n"
+    }
+}
+
+private fun readTextFile(f: java.io.File): String = try {
+    f.bufferedReader(Charsets.UTF_8).use { it.readText() }
+} catch (e: Exception) {
+    "读取失败: ${e.message}\n"
 }

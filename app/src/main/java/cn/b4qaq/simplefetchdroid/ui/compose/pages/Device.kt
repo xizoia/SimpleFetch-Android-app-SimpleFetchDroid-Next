@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.collections.immutable.persistentListOf
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
+import cn.b4qaq.simplefetchdroid.ui.compose.MochiWideValueRow
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextMainActivity
@@ -130,10 +131,49 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
 
+        val bondedMap = LinkedHashMap<String, BluetoothDevice>()
+        for (d in bonded) {
+            val addr = d.address ?: continue
+            bondedMap[addr] = d
+        }
+
+        // 已保存 AuthKey 的设备置顶显示（其余分组去重，避免重复条目）
+        val keyMacs = p.savedDeviceMacs.toSet()
+        if (keyMacs.isNotEmpty()) {
+            mochiListSection(key = "saved_key") {
+                for (mac in keyMacs.sorted()) {
+                    val dev = bondedMap[mac] ?: NextLinkManager.getRemoteDevice(mac)
+                    val btName = try { dev?.name } catch (_: Exception) { null }
+                    val nm = if (!btName.isNullOrEmpty()) btName
+                            else p.getDeviceName(mac).ifEmpty { mac }
+                    val entry = entries.firstOrNull { it.mac == mac }
+                    row("k_$mac") {
+                        MochiWideValueRow(
+                            title = nm,
+                            value = when {
+                                entry?.session?.isAuthed() == true -> "已连接"
+                                entry?.connecting == true -> "连接中…"
+                                else -> "连接"
+                            },
+                            subtitle = mac + " · 已保存 AuthKey",
+                            onClick = {
+                                if (entry != null) {
+                                    NextLinkManager.disconnect(mac, true)
+                                } else if (dev != null) {
+                                    connectOrAsk(dev, nm)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         // 已连接条目
-        if (entries.isNotEmpty()) {
+        val otherEntries = entries.filter { !keyMacs.contains(it.mac) }
+        if (otherEntries.isNotEmpty()) {
             mochiListSection(key = "online") {
-                for (e in entries) {
+                for (e in otherEntries) {
                     row("e_" + e.mac) {
                         MochiListRow(
                             title = e.name,
@@ -151,11 +191,6 @@ fun DevicesPage(activity: NextMainActivity) {
         }
 
         // 已配对设备：合并「系统蓝牙已配对」与「应用已保存 AuthKey」，按 MAC 去重（与 SF 1.5.213 一致）
-        val bondedMap = LinkedHashMap<String, BluetoothDevice>()
-        for (d in bonded) {
-            val addr = d.address ?: continue
-            bondedMap[addr] = d
-        }
         val merged = LinkedHashSet<String>().apply {
             addAll(bondedMap.keys)
             addAll(p.savedDeviceMacs)
@@ -163,6 +198,7 @@ fun DevicesPage(activity: NextMainActivity) {
         val sortedMacs = merged.sortedWith(compareBy<String> { !p.getAuthKey(it).isNullOrEmpty() }
             .thenBy { !bondedMap.containsKey(it) }.thenBy { it })
         val pairedVisible = sortedMacs.filter { mac ->
+            if (keyMacs.contains(mac)) return@filter false
             val dev = bondedMap[mac] ?: NextLinkManager.getRemoteDevice(mac) ?: return@filter false
             val btName = try { dev.name } catch (_: Exception) { null }
             val nm = if (!btName.isNullOrEmpty()) btName
@@ -193,9 +229,11 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
 
-        // 附近广播设备（与主线一致：默认仅显示 Xiaomi / REDMI 或已保存 AuthKey 的设备）
+        // 附近广播设备（与主线一致：默认仅显示 Xiaomi / REDMI 或已保存 AuthKey 的设备；有 Key 的优先靠前）
         mochiListSection(key = "nearby") {
-            for (f in found) {
+            val foundSorted = found.sortedByDescending { it.hasKey }
+            for (f in foundSorted) {
+                if (keyMacs.contains(f.device.address)) continue
                 if (!scanAll && !f.hasKey &&
                     !f.name.lowercase().contains("xiaomi") &&
                     !f.name.lowercase().contains("redmi")
@@ -364,24 +402,22 @@ fun DeviceInfoPage() {
     val storageRaw = if (storage != null)
         "${storage!!.used / 1024 / 1024} MB / ${storage!!.total / 1024 / 1024} MB" else ""
 
-    /** 与主线 DeviceInfoActivity.addField 一致：敏感项点击切换明文，长按任意项复制完整值。 */
+    /** 与主线 DeviceInfoActivity.addField 一致：敏感项点击切换明文，长按任意项复制完整值；全宽显示不截断。 */
     fun ui.feice.mochi.list.MochiListSectionScope.infoRow(
         key: String, label: String, raw: String, sensitive: Boolean = false,
     ) {
         row(key) {
-            MochiListRow(
+            MochiWideValueRow(
                 title = label,
                 value = display(key, raw, sensitive),
-                modifier = Modifier.combinedClickable(
-                    onClick = {
-                        if (sensitive) {
-                            revealed = if (revealed.contains(key)) revealed - key else revealed + key
-                        } else {
-                            copyIfAny(raw)
-                        }
-                    },
-                    onLongClick = { copyIfAny(raw) },
-                ),
+                onClick = {
+                    if (sensitive) {
+                        revealed = if (revealed.contains(key)) revealed - key else revealed + key
+                    } else {
+                        copyIfAny(raw)
+                    }
+                },
+                onLongClick = { copyIfAny(raw) },
             )
         }
     }

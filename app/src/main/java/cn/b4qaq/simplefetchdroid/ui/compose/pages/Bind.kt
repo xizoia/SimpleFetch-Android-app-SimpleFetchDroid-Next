@@ -63,6 +63,8 @@ fun BindDialog(onDismiss: () -> Unit) {
     }
     var secondTask by remember { mutableStateOf<Runnable?>(null) }
     var timeoutTask by remember { mutableStateOf<Runnable?>(null) }
+    // MochiDialogAction 点击后必然回调 onDismissRequest；保留阶段切换时阻止关闭
+    var keepOpen by remember { mutableStateOf(false) }
 
     fun stopTasks() {
         secondTask?.let { main.removeCallbacks(it) }
@@ -244,7 +246,13 @@ fun BindDialog(onDismiss: () -> Unit) {
 
     MochiDialog(
         visible = true,
-        onDismissRequest = { stopTasks(); onDismiss() },
+        onDismissRequest = {
+            if (keepOpen) {
+                keepOpen = false
+            } else {
+                stopTasks(); onDismiss()
+            }
+        },
         title = if (phase == 2) context.getString(R.string.bind_dialog_title)
                 else context.getString(R.string.bind_ready_title),
         message = when (phase) {
@@ -252,13 +260,14 @@ fun BindDialog(onDismiss: () -> Unit) {
             3 -> blockedReason
             else -> null
         },
-        dismissOnOutsideTap = true,
+        dismissOnOutsideTap = phase != 1,
         actions = when (phase) {
             0 -> persistentListOf(
                 MochiDialogAction(context.getString(android.R.string.cancel), MochiDialogActionRole.Cancel) {
                     stopTasks(); onDismiss()
                 },
                 MochiDialogAction(context.getString(R.string.bind_ready_ok), MochiDialogActionRole.Primary) {
+                    keepOpen = true
                     startFlow()
                 },
             )
