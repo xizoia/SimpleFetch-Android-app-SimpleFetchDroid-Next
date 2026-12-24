@@ -218,9 +218,7 @@ fun SettingsNextPage() {
                 })
             }
         }
-        mochiListSection(key = "bottom_spacer") {
-            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
-        }
+        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
     }
 }
 

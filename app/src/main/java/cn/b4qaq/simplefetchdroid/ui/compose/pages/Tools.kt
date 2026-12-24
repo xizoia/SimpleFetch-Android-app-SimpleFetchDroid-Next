@@ -50,7 +50,10 @@ import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
+import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiLogView
+import ui.feice.mochi.basic.MochiLogViewColors
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
@@ -241,11 +244,11 @@ fun FileDropPage() {
         }
         mochiListSection(key = "logs") {
             row("loglist") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    for (l in logs.takeLast(30)) {
-                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
-                    }
-                }
+                MochiLogView(
+                    lines = logs.takeLast(200).toImmutableList(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    followTail = true,
+                )
             }
         }
     }
@@ -327,11 +330,11 @@ fun WsBridgePage() {
         }
         mochiListSection(key = "logs") {
             row("loglist") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    for (l in logs.takeLast(30)) {
-                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
-                    }
-                }
+                MochiLogView(
+                    lines = logs.takeLast(200).toImmutableList(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    followTail = true,
+                )
             }
         }
     }
@@ -373,7 +376,6 @@ fun InstallPage() {
     var installTotal by remember { mutableIntStateOf(0) }
     var currentName by remember { mutableStateOf("") }
     var logText by remember { mutableStateOf("") }
-    val logScroll = rememberScrollState()
     val abort = remember { AtomicBoolean(false) }
     val stopRequested = remember { AtomicBoolean(false) }
     var currentAbort by remember { mutableStateOf<AtomicBoolean?>(null) }
@@ -497,10 +499,6 @@ fun InstallPage() {
         }
     }
 
-    LaunchedEffect(logText) {
-        if (logText.isNotEmpty()) logScroll.animateScrollTo(logScroll.maxValue)
-    }
-
     MochiLazyLargeTitleScaffold(title = context.getString(R.string.install_title), listState = NextNav.listStateFor("install"), navigationIcon = { NextBackIcon() }) {
         deviceTargetSection(targetState.value) { targetState.value = it }
         mochiListSection(key = "install_actions") {
@@ -582,28 +580,17 @@ fun InstallPage() {
                 )
             }
             row("log_window") {
-                // 与主线 InstallActivity 完全同构：固定 240dp 黑底圆角等宽日志窗，自动滚到底部
-                Box(
-                    Modifier
+                // 与主线 InstallActivity 同构：240dp 黑底等宽日志窗，使用官方 MochiLogView 跟随末尾
+                MochiLogView(
+                    lines = (if (logText.isEmpty()) emptyList() else logText.removeSuffix("\n").split('\n'))
+                        .toImmutableList(),
+                    modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .height(240.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF000000))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
-                        .verticalScroll(logScroll)
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        logText,
-                        color = Color(0xFFE8EAED),
-                        style = TextStyle(
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 13.sp,
-                        ),
-                    )
-                }
+                        .height(240.dp),
+                    followTail = true,
+                    colors = MochiLogViewColors(Color(0xFF000000), Color(0xFFE8EAED)),
+                )
             }
         }
     }
@@ -868,13 +855,12 @@ fun LogsPage() {
     MochiLazyLargeTitleScaffold(title = "运行日志", listState = NextNav.listStateFor("logs"), navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "live") {
             row("live") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    val lines = NextLinkManager.logsSnapshot()
-                    for (l in lines.takeLast(60)) {
-                        Text(l, modifier = Modifier.padding(vertical = 1.dp))
-                    }
-                    if (lines.isEmpty()) Text("暂无日志")
-                }
+                val lines = NextLinkManager.logsSnapshot()
+                MochiLogView(
+                    lines = (if (lines.isEmpty()) listOf("暂无日志") else lines.takeLast(200)).toImmutableList(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    followTail = true,
+                )
             }
         }
         mochiListSection(key = "file") {
@@ -886,12 +872,12 @@ fun LogsPage() {
             }
             if (showFile) {
                 row("content") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
-                        for (l in content.lines().takeLast(200)) {
-                            Text(l.ifEmpty { " " }, modifier = Modifier.padding(vertical = 1.dp))
-                        }
-                    }
+                    val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
+                    MochiLogView(
+                        lines = content.lines().takeLast(300).map { it.ifEmpty { " " } }.toImmutableList(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        followTail = true,
+                    )
                 }
             }
             row("clear") {

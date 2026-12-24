@@ -12,13 +12,33 @@ android {
         applicationId = "cn.b4qaq.simplefetchdroid.next"
         minSdk = 24
         targetSdk = 36
-        versionCode = 227
-        versionName = "1.5.220-sfnext-full"
+        versionCode = 228
+        versionName = "1.5.221-sfnext-full"
+    }
+
+    signingConfigs {
+        create("next") {
+            // 与既有 SF Next 正式版使用同一证书，保证可直接覆盖安装
+            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("next")
+        }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName("next")
+            isDebuggable = false
         }
     }
 

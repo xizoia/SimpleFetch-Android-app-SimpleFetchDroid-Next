@@ -16,11 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,13 +27,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import kotlinx.collections.immutable.persistentListOf
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
@@ -44,7 +40,10 @@ import cn.b4qaq.simplefetchdroid.ui.compose.NextMainActivity
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import ui.feice.mochi.basic.MochiButton
-import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiDialogTextField
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
@@ -214,110 +213,75 @@ fun DevicesPage(activity: NextMainActivity) {
         }
     }
 
-    // AuthKey 录入：点击设备后以对话框弹出，而不是在页面底部铺开
+    // AuthKey 录入：点击设备后以官方 MochiDialog 弹出，而不是在页面底部铺开
     if (selectedMac.isNotEmpty()) {
         val nm = p.getDeviceName(selectedMac).ifEmpty { selectedMac }
-        Dialog(onDismissRequest = { selectedMac = "" }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(scheme.surfaceContainer)
-                    .padding(16.dp),
-            ) {
-                ui.feice.mochi.basic.Text(
-                    "输入 AuthKey",
-                    color = scheme.onSurface,
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontSize = 18.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    ),
-                )
-                MochiListRow(title = "目标设备", value = nm)
-                MochiTextField(
+        val keyValid = keyInput.trim().replace(Regex("0[xX]"), "").matches(Regex("[0-9a-fA-F]{32}"))
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { selectedMac = "" },
+            title = "输入 AuthKey",
+            message = "目标设备：$nm",
+            actions = persistentListOf(
+                MochiDialogAction(context.getString(R.string.cancel), MochiDialogActionRole.Cancel) {
+                    selectedMac = ""
+                },
+                MochiDialogAction("获取 AuthKey（教程）", MochiDialogActionRole.Default) {
+                    NextNav.pendingAuthKeyMac = selectedMac
+                    NextNav.pendingAuthKeyName = nm
+                    selectedMac = ""
+                    NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
+                },
+                MochiDialogAction("保存并连接", MochiDialogActionRole.Primary, enabled = keyValid) {
+                    val key = keyInput.trim().replace(Regex("0[xX]"), "")
+                    p.saveAuthKey(selectedMac, key)
+                    val dev = NextLinkManager.getRemoteDevice(selectedMac)
+                    NextLinkManager.stopScan()
+                    if (dev != null) NextLinkManager.connect(dev, key)
+                    selectedMac = ""
+                },
+            ),
+            content = {
+                MochiDialogTextField(
                     value = keyInput,
                     onValueChange = { keyInput = it },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     placeholder = "输入 AuthKey",
                 )
-                Row(Modifier.padding(top = 14.dp)) {
-                    MochiButton(onClick = { selectedMac = "" }) {
-                        ui.feice.mochi.basic.Text("取消")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    MochiButton(onClick = {
-                        val key = keyInput.trim().replace(Regex("0[xX]"), "")
-                        if (!key.matches(Regex("[0-9a-fA-F]{32}"))) {
-                            android.widget.Toast.makeText(context, "AuthKey 格式错误（需 32 位十六进制）", android.widget.Toast.LENGTH_SHORT).show()
-                            return@MochiButton
-                        }
-                        p.saveAuthKey(selectedMac, key)
-                        val dev = NextLinkManager.getRemoteDevice(selectedMac)
-                        NextLinkManager.stopScan()
-                        if (dev != null) NextLinkManager.connect(dev, key)
-                        selectedMac = ""
-                    }) { ui.feice.mochi.basic.Text("保存并连接") }
-                }
-                MochiButton(
-                    onClick = {
-                        NextNav.pendingAuthKeyMac = selectedMac
-                        NextNav.pendingAuthKeyName = nm
-                        selectedMac = ""
-                        NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
-                    },
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { ui.feice.mochi.basic.Text("获取 AuthKey（教程）") }
-            }
-        }
+            },
+        )
     }
 
     // 手动输入 MAC 对话框（与主线 showManualMacDialog 一致，校验通过后直连）
     if (showManualMac) {
-        Dialog(onDismissRequest = { showManualMac = false }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(scheme.surfaceContainer)
-                    .padding(16.dp),
-            ) {
-                ui.feice.mochi.basic.Text(
-                    "手动输入 MAC",
-                    color = scheme.onSurface,
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontSize = 18.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    ),
-                )
-                MochiTextField(
-                    value = macInput,
-                    onValueChange = { macInput = it },
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                    placeholder = "AA:BB:CC:DD:EE:FF",
-                )
-                Row(Modifier.padding(top = 14.dp)) {
-                    MochiButton(onClick = { showManualMac = false }) {
-                        ui.feice.mochi.basic.Text("取消")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    MochiButton(onClick = {
-                        val mac = macInput.trim()
-                        if (!mac.matches(Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"))) {
-                            android.widget.Toast.makeText(context, R.string.manual_mac_invalid, android.widget.Toast.LENGTH_LONG).show()
-                            return@MochiButton
-                        }
-                        val dev = NextLinkManager.getRemoteDevice(mac)
-                        if (dev == null) {
-                            android.widget.Toast.makeText(context, "无法获取设备: $mac", android.widget.Toast.LENGTH_SHORT).show()
-                            return@MochiButton
-                        }
+        val macValid = macInput.trim().matches(Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"))
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { showManualMac = false },
+            title = "手动输入 MAC",
+            actions = persistentListOf(
+                MochiDialogAction(context.getString(R.string.cancel), MochiDialogActionRole.Cancel) {
+                    showManualMac = false
+                },
+                MochiDialogAction("连接", MochiDialogActionRole.Primary, enabled = macValid) {
+                    val mac = macInput.trim()
+                    val dev = NextLinkManager.getRemoteDevice(mac)
+                    if (dev == null) {
+                        android.widget.Toast.makeText(context, "无法获取设备: $mac", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
                         showManualMac = false
                         p.saveDeviceName(mac, mac)
                         connectOrAsk(dev, mac)
-                    }) { ui.feice.mochi.basic.Text("连接") }
-                }
-            }
-        }
+                    }
+                },
+            ),
+            content = {
+                MochiDialogTextField(
+                    value = macInput,
+                    onValueChange = { macInput = it },
+                    placeholder = "AA:BB:CC:DD:EE:FF",
+                )
+            },
+        )
     }
 
     // 与主线 showUseClipboardKeyDialog 一致：提取器回传剪贴板 AuthKey 后询问是否连接
@@ -325,45 +289,27 @@ fun DevicesPage(activity: NextMainActivity) {
         val key = NextNav.pendingAuthKey
         val mac = NextNav.pendingAuthKeyMac
         val nm = NextNav.pendingAuthKeyName.ifEmpty { mac }
-        Dialog(onDismissRequest = { NextNav.pendingAuthKey = "" }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(scheme.surfaceContainer)
-                    .padding(16.dp),
-            ) {
-                ui.feice.mochi.basic.Text(
-                    context.getString(R.string.authkey_clipboard_title),
-                    color = scheme.onSurface,
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontSize = 18.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    ),
-                )
-                ui.feice.mochi.basic.Text(
-                    context.getString(R.string.authkey_clipboard_msg, key, nm),
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                Row(Modifier.padding(top = 14.dp)) {
-                    MochiButton(onClick = { NextNav.pendingAuthKey = "" }) {
-                        ui.feice.mochi.basic.Text(context.getString(R.string.cancel))
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { NextNav.pendingAuthKey = "" },
+            title = context.getString(R.string.authkey_clipboard_title),
+            message = context.getString(R.string.authkey_clipboard_msg, key, nm),
+            actions = persistentListOf(
+                MochiDialogAction(context.getString(R.string.cancel), MochiDialogActionRole.Cancel) {
+                    NextNav.pendingAuthKey = ""
+                },
+                MochiDialogAction(context.getString(R.string.authkey_connect), MochiDialogActionRole.Primary) {
+                    val dev = NextLinkManager.getRemoteDevice(mac)
+                    if (dev != null) {
+                        val sp = NextLinkManager.prefs()
+                        sp.saveAuthKey(mac, key)
+                        NextNav.pendingAuthKey = ""
+                        NextLinkManager.stopScan()
+                        NextLinkManager.connect(dev, key)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    MochiButton(onClick = {
-                        val dev = NextLinkManager.getRemoteDevice(mac)
-                        if (dev != null) {
-                            val sp = NextLinkManager.prefs()
-                            sp.saveAuthKey(mac, key)
-                            NextNav.pendingAuthKey = ""
-                            NextLinkManager.stopScan()
-                            NextLinkManager.connect(dev, key)
-                        }
-                    }) { ui.feice.mochi.basic.Text(context.getString(R.string.authkey_connect)) }
-                }
-            }
-        }
+                },
+            ),
+        )
     }
 }
 

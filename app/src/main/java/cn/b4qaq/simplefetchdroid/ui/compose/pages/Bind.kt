@@ -7,15 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -24,24 +20,25 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import kotlinx.collections.immutable.persistentListOf
 import cn.b4qaq.simplefetchdroid.R
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.AccountPage
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import cn.b4qaq.simplefetchdroid.ui.compose.NextTab
-import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiDialogScrollContent
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
-import ui.feice.mochi.theme.darkColorScheme
 import java.util.Locale
 
 /**
@@ -52,8 +49,6 @@ import java.util.Locale
 @Composable
 fun BindDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val scheme = NextNav.themeController?.currentColorScheme()
-        ?: darkColorScheme(Color(0xFF3D7DFE))
     val main = remember { Handler(Looper.getMainLooper()) }
     var phase by remember { mutableStateOf(0) } // 0=准备 1=进度 2=结果 3=前置条件不满足
     var progressOp by remember { mutableStateOf("") }
@@ -244,157 +239,123 @@ fun BindDialog(onDismiss: () -> Unit) {
         Toast.makeText(context, context.getString(R.string.bind_copied, label), Toast.LENGTH_SHORT).show()
     }
 
-    Dialog(onDismissRequest = { stopTasks(); onDismiss() }) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(scheme.surfaceContainer)
-                .padding(16.dp),
-        ) {
-            Text(
-                when (phase) {
-                    2 -> context.getString(R.string.bind_dialog_title)
-                    else -> context.getString(R.string.bind_ready_title)
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: ui.feice.mochi.theme.darkColorScheme(Color(0xFF3D7DFE))
+
+    MochiDialog(
+        visible = true,
+        onDismissRequest = { stopTasks(); onDismiss() },
+        title = if (phase == 2) context.getString(R.string.bind_dialog_title)
+                else context.getString(R.string.bind_ready_title),
+        message = when (phase) {
+            0 -> context.getString(R.string.bind_ready_msg)
+            3 -> blockedReason
+            else -> null
+        },
+        dismissOnOutsideTap = true,
+        actions = when (phase) {
+            0 -> persistentListOf(
+                MochiDialogAction(context.getString(android.R.string.cancel), MochiDialogActionRole.Cancel) {
+                    stopTasks(); onDismiss()
                 },
-                color = scheme.onSurface,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = 18.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                ),
+                MochiDialogAction(context.getString(R.string.bind_ready_ok), MochiDialogActionRole.Primary) {
+                    startFlow()
+                },
             )
-            when (phase) {
-                0 -> {
-                    Text(
-                        context.getString(R.string.bind_ready_msg),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    Text(
-                        context.getString(R.string.bind_source_from, sourceDesc),
-                        color = scheme.primary,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    Row(Modifier.padding(top = 14.dp)) {
-                        MochiButton(onClick = { stopTasks(); onDismiss() }) {
-                            Text(context.getString(android.R.string.cancel))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        MochiButton(onClick = { startFlow() }) {
-                            Text(context.getString(R.string.bind_ready_ok))
-                        }
-                    }
-                }
-                1 -> {
-                    Text(
-                        context.getString(R.string.bind_source_from, sourceDesc),
-                        color = scheme.primary,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    Text(
-                        progressOp,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                    Text(
-                        context.getString(R.string.bind_progress_count, gotCount()),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(scheme.surfaceContainerHigh),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(progressPercent / 100f)
-                                .height(6.dp)
-                                .background(scheme.primary),
-                        )
-                    }
-                    MochiButton(
-                        onClick = { stopTasks(); onDismiss() },
-                        modifier = Modifier.padding(top = 14.dp),
-                    ) { Text(context.getString(R.string.bind_progress_cancel)) }
-                }
-                2 -> {
-                    Text(
-                        context.getString(R.string.bind_dialog_hint),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    val fields = listOf(
+            1 -> persistentListOf(
+                MochiDialogAction(context.getString(R.string.bind_progress_cancel), MochiDialogActionRole.Cancel) {
+                    stopTasks(); onDismiss()
+                },
+            )
+            2 -> persistentListOf(
+                MochiDialogAction(context.getString(R.string.bind_onekey), MochiDialogActionRole.Primary) {
+                    openBindOneKey()
+                },
+                MochiDialogAction(context.getString(R.string.bind_copy_all), MochiDialogActionRole.Default) {
+                    val all = listOf(
                         context.getString(R.string.bind_label_product) to product,
                         context.getString(R.string.bind_label_device_id) to deviceId,
                         context.getString(R.string.bind_label_serial) to serial,
                         context.getString(R.string.bind_label_apikey) to apiKey,
-                    )
-                    for ((label, value) in fields) {
-                        MochiListRow(
-                            title = label,
-                            subtitle = value ?: context.getString(R.string.bind_not_found),
-                            onClick = { copyValue(label, value) },
-                        )
+                    ).mapNotNull { it.second }.joinToString("\n")
+                    if (all.isEmpty()) {
+                        Toast.makeText(context, R.string.bind_copy_empty, Toast.LENGTH_SHORT).show()
+                    } else {
+                        val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("MingChengAPI", all))
+                        Toast.makeText(context, R.string.bind_copied_all, Toast.LENGTH_SHORT).show()
                     }
-                    Text(
+                },
+                MochiDialogAction(context.getString(R.string.bind_goto_user), MochiDialogActionRole.Default) {
+                    stopTasks()
+                    NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_open_user))
+                    NextNav.accountTargetUrl = AccountPage.DEVICES_URL
+                    NextNav.bindFlowActive = true
+                    NextNav.select(NextTab.ACCOUNT.ordinal)
+                    onDismiss()
+                },
+            )
+            else -> persistentListOf(
+                MochiDialogAction(context.getString(R.string.bind_got_it), MochiDialogActionRole.Primary) {
+                    stopTasks(); onDismiss()
+                },
+            )
+        },
+        content = {
+            MochiDialogScrollContent {
+                when (phase) {
+                    0 -> Text(
                         context.getString(R.string.bind_source_from, sourceDesc),
                         color = scheme.primary,
-                        modifier = Modifier.padding(top = 6.dp),
                     )
-                    Column(Modifier.padding(top = 12.dp)) {
-                        MochiButton(
-                            onClick = { openBindOneKey() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(context.getString(R.string.bind_onekey)) }
-                        MochiButton(
-                            onClick = {
-                                val all = listOf(
-                                    context.getString(R.string.bind_label_product) to product,
-                                    context.getString(R.string.bind_label_device_id) to deviceId,
-                                    context.getString(R.string.bind_label_serial) to serial,
-                                    context.getString(R.string.bind_label_apikey) to apiKey,
-                                ).mapNotNull { it.second }.joinToString("\n")
-                                if (all.isEmpty()) {
-                                    Toast.makeText(context, R.string.bind_copy_empty, Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("MingChengAPI", all))
-                                    Toast.makeText(context, R.string.bind_copied_all, Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        ) { Text(context.getString(R.string.bind_copy_all)) }
-                        MochiButton(
-                            onClick = {
-                                stopTasks()
-                                NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_open_user))
-                                NextNav.accountTargetUrl = AccountPage.DEVICES_URL
-                                NextNav.bindFlowActive = true
-                                NextNav.select(NextTab.ACCOUNT.ordinal)
-                                onDismiss()
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        ) { Text(context.getString(R.string.bind_goto_user)) }
+                    1 -> {
+                        Text(context.getString(R.string.bind_source_from, sourceDesc), color = scheme.primary)
+                        Text(progressOp, modifier = Modifier.padding(top = 12.dp))
+                        Text(context.getString(R.string.bind_progress_count, gotCount()), modifier = Modifier.padding(top = 4.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(scheme.surfaceContainerHigh),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(progressPercent / 100f)
+                                    .height(6.dp)
+                                    .background(scheme.primary),
+                            )
+                        }
                     }
-                }
-                else -> {
-                    Text(
-                        blockedReason,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    MochiButton(
-                        onClick = { stopTasks(); onDismiss() },
-                        modifier = Modifier.padding(top = 14.dp),
-                    ) { Text(context.getString(R.string.bind_got_it)) }
+                    2 -> {
+                        Text(context.getString(R.string.bind_dialog_hint))
+                        val fields = listOf(
+                            context.getString(R.string.bind_label_product) to product,
+                            context.getString(R.string.bind_label_device_id) to deviceId,
+                            context.getString(R.string.bind_label_serial) to serial,
+                            context.getString(R.string.bind_label_apikey) to apiKey,
+                        )
+                        MochiListCard {
+                            for ((label, value) in fields) {
+                                MochiListRow(
+                                    title = label,
+                                    subtitle = value ?: context.getString(R.string.bind_not_found),
+                                    onClick = { copyValue(label, value) },
+                                )
+                            }
+                        }
+                        Text(
+                            context.getString(R.string.bind_source_from, sourceDesc),
+                            color = scheme.primary,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    else -> { }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 private fun jsonFindString(node: Any?, key: String): String? {

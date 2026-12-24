@@ -64,6 +64,7 @@ import cn.b4qaq.simplefetchdroid.ui.compose.pages.SettingsNextPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.SyncerPickerPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.WebShellPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.WsBridgePage
+import ui.feice.mochi.anim.MochiSprings
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiTabBar
 import ui.feice.mochi.basic.MochiTabItem
@@ -240,6 +241,10 @@ private fun AppRoot() {
         ?: ui.feice.mochi.theme.darkColorScheme(Color(0xFF3D7DFE))
     val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
     val showBottomBar = !NextNav.hideBottomBar && !NextNav.hasSubPage()
+    // Mochi MochiPageTransition.MaterialSharedAxisX：smooth(460) 与 36.dp 水平共享轴位移
+    val sharedAxisSlide = remember { MochiSprings.smooth<androidx.compose.ui.unit.IntOffset>(460) }
+    val sharedAxisFade = remember { MochiSprings.smooth<Float>(460) }
+    val sharedAxisPx = with(LocalDensity.current) { 36.dp.toPx().toInt() }
 
     DisposableEffect(scheme.isDark) {
         activity.syncWindowBackground()
@@ -280,20 +285,21 @@ private fun AppRoot() {
         Box(
             Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
-            // 与主线打开 / 关闭二级页的滑入淡入、滑出淡出动效一致
+            // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入
             AnimatedContent(
                 targetState = screen,
                 transitionSpec = {
                     when (NextNav.navOp) {
-                        1 -> (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(180))) togetherWith
-                                (slideOutHorizontally(tween(240)) { -it / 8 } + fadeOut(tween(180)))
-                        -1 -> (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(180))) togetherWith
-                                (slideOutHorizontally(tween(240)) { it / 8 } + fadeOut(tween(180)))
+                        1 -> (slideInHorizontally(sharedAxisSlide) { sharedAxisPx } + fadeIn(sharedAxisFade)) togetherWith
+                                (slideOutHorizontally(sharedAxisSlide) { -sharedAxisPx } + fadeOut(sharedAxisFade))
+                        -1 -> (slideInHorizontally(sharedAxisSlide) { -sharedAxisPx } + fadeIn(sharedAxisFade)) togetherWith
+                                (slideOutHorizontally(sharedAxisSlide) { sharedAxisPx } + fadeOut(sharedAxisFade))
                         else -> fadeIn(tween(160)) togetherWith fadeOut(tween(160))
                     }
                 },
                 label = "next_nav",
             ) { target ->
+                Box(Modifier.fillMaxSize().background(scheme.surface)) {
                 when (target) {
                     Screen.Home -> HomeScreen(activity, rev, logRev)
                     Screen.RequestsLogs -> RequestsLogsPage(rev, logRev)
@@ -310,6 +316,7 @@ private fun AppRoot() {
                     Screen.NotifSync -> NotificationSyncPage()
                     Screen.Logs -> LogsPage()
                     is Screen.Web -> WebShellPage(target.title, target.url)
+                }
                 }
             }
         }
@@ -634,10 +641,8 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                 )
             }
         }
-        // 底部留白：让最后一项可滚到胶囊上方，同时内容可透过底栏背后
-        mochiListSection(key = "bottom_spacer") {
-            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
-        }
+        // 透明底部留白：最后一项可滚到胶囊上方，不生成空白卡片，内容可透过底栏背后
+        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
     }
     if (showBind) BindDialog { showBind = false }
 }

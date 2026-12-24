@@ -43,7 +43,9 @@ import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
+import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiLogView
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListRow
@@ -91,9 +93,7 @@ fun RequestsLogsPage(rev: Int, logRev: Int) {
         } else {
             LogsContent(lines = logLines, showFile = showFile, onShowFile = { showFile = it }, context = context)
         }
-        mochiListSection(key = "bottom_spacer") {
-            row("bottom_spacer") { Spacer(Modifier.height(112.dp + bottomInset)) }
-        }
+        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
     }
 }
 
@@ -164,12 +164,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
 ) {
     mochiListSection(key = "live") {
         row("live") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                for (l in lines.takeLast(80)) {
-                    Text(l, modifier = Modifier.padding(vertical = 1.dp))
-                }
-                if (lines.isEmpty()) Text("暂无日志")
-            }
+            MochiLogView(
+                lines = (if (lines.isEmpty()) listOf("暂无日志") else lines.takeLast(200)).toImmutableList(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                followTail = true,
+            )
         }
     }
     mochiListSection(key = "file") {
@@ -181,12 +180,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
         }
         if (showFile) {
             row("content") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
-                    for (l in content.lines().takeLast(200)) {
-                        Text(l.ifEmpty { " " }, modifier = Modifier.padding(vertical = 1.dp))
-                    }
-                }
+                val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
+                MochiLogView(
+                    lines = content.lines().takeLast(300).map { it.ifEmpty { " " } }.toImmutableList(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    followTail = true,
+                )
             }
         }
         row("clear") {
@@ -199,25 +198,82 @@ private fun androidx.compose.foundation.lazy.LazyListScope.LogsContent(
     }
 }
 
-// ==================== Tab 2：账号（全屏内置浏览器，URL 变化实时刷新） ====================
+// ==================== Tab 2：账号（全屏内置浏览器，WebView 实例常驻不随切页刷新） ====================
+
+/** 账号页 WebView 全局保活：切 Tab / 进二级页只重新挂载原视图，不重建、不重新 loadUrl。 */
+private object AccountWebHost {
+    var web: WebView? = null
+    var currentUrl by mutableStateOf(AccountPage.ACCOUNT_URL)
+    var loading by mutableStateOf(false)
+    var progress by mutableIntStateOf(0)
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun ensure(context: android.content.Context, initialUrl: String): WebView {
+        web?.let { return it }
+        return WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webViewClient = object : WebViewClient() {
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    AccountWebHost.currentUrl = url
+                    AccountWebHost.loading = true
+                    AccountWebHost.progress = 0
+                }
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                    currentUrl = url
+                }
+                override fun onPageFinished(view: WebView, url: String) {
+                    currentUrl = url
+                    loading = false
+                }
+                override fun onReceivedError(
+                    view: WebView, errorCode: Int, description: String?, failingUrl: String
+                ) {
+                    loading = false
+                    Toast.makeText(context, "网页加载失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView, newProgress: Int) {
+                    AccountWebHost.progress = newProgress
+                }
+            }
+            loadUrl(initialUrl)
+        }.also { web = it }
+    }
+
+    fun target(url: String) { web?.loadUrl(url) }
+    fun refresh() { web?.reload() }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AccountTabPage() {
     val context = LocalContext.current
-    // 快速绑定「一键绑定 / 前往用户中心」的目标 URL 在账号页组合时直接作为初始地址加载，
-    // 避免 LaunchedEffect 早于 AndroidView 创建导致 webRef 为 null 而丢失跳转
+    // 快速绑定「一键绑定 / 前往用户中心」的目标 URL 在账号页首次组合时作为初始地址加载
     val initialUrl = remember {
         val pending = NextNav.accountTargetUrl
         NextNav.accountTargetUrl = ""
-        if (pending.isNotEmpty()) pending else AccountPage.ACCOUNT_URL
+        if (pending.isNotEmpty()) pending else AccountWebHost.currentUrl.ifEmpty { AccountPage.ACCOUNT_URL }
     }
-    var currentUrl by remember { mutableStateOf(initialUrl) }
-    var loading by remember { mutableStateOf(true) }
-    var progress by remember { mutableIntStateOf(0) }
+    val currentUrl = AccountWebHost.currentUrl
+    val loading = AccountWebHost.loading
+    val progress = AccountWebHost.progress
     var webRef by remember { mutableStateOf<WebView?>(null) }
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
+
+    // 账号页已挂载时收到新的绑定跳转目标，仅此时主动加载一次
+    LaunchedEffect(NextNav.accountTargetUrl) {
+        val url = NextNav.accountTargetUrl
+        if (url.isNotEmpty()) {
+            NextNav.accountTargetUrl = ""
+            AccountWebHost.target(url)
+        }
+    }
 
     BackHandler {
         if (webRef?.canGoBack() == true) webRef?.goBack()
@@ -234,10 +290,7 @@ fun AccountTabPage() {
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NextBackButton(onClick = {
-                    NextNav.bindFlowActive = false
-                    webRef?.loadUrl(AccountPage.ACCOUNT_URL)
-                })
+                NextBackButton(onClick = { NextNav.select(0) })
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("账号", color = scheme.onSurface)
                     Text(currentUrl, color = scheme.onSurfaceVariant, maxLines = 1)
@@ -246,7 +299,7 @@ fun AccountTabPage() {
                     MochiButton(
                         onClick = {
                             NextNav.bindFlowActive = false
-                            webRef?.loadUrl(AccountPage.ACCOUNT_URL)
+                            AccountWebHost.target(AccountPage.ACCOUNT_URL)
                         },
                     ) { Text(context.getString(R.string.bind_web_done)) }
                     Spacer(Modifier.width(6.dp))
@@ -256,7 +309,7 @@ fun AccountTabPage() {
                     onCheckedChange = { NextNav.hideBottomBar = it },
                 )
                 Spacer(Modifier.width(6.dp))
-                MochiButton(onClick = { webRef?.reload() }) { Text("刷新") }
+                MochiButton(onClick = { AccountWebHost.refresh() }) { Text("刷新") }
             }
             if (loading) {
                 Box(Modifier.fillMaxWidth().height(2.dp).background(scheme.surfaceContainer)) {
@@ -264,41 +317,7 @@ fun AccountTabPage() {
                 }
             }
             AndroidView(
-                factory = {
-                    WebView(it).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        webViewClient = object : WebViewClient() {
-                            @Deprecated("Deprecated in Java")
-                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
-                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                                currentUrl = url
-                                loading = true
-                                progress = 0
-                            }
-                            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                                currentUrl = url
-                            }
-                            override fun onPageFinished(view: WebView, url: String) {
-                                currentUrl = url
-                                loading = false
-                            }
-                            override fun onReceivedError(
-                                view: WebView, errorCode: Int, description: String?, failingUrl: String
-                            ) {
-                                loading = false
-                                Toast.makeText(context, "网页加载失败", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                                progress = newProgress
-                            }
-                        }
-                        loadUrl(initialUrl)
-                    }
-                },
+                factory = { AccountWebHost.ensure(it, initialUrl).also { w -> webRef = w } },
                 update = { webRef = it },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
