@@ -214,6 +214,10 @@ object NextLinkManager {
             while (logs.size > 400) logs.removeFirst()
         }
         logRev++
+        // 与主线 MainActivity.log 一致：同步持久化到「手环日志」文件，供设备日志页读取
+        if (::appContext.isInitialized) {
+            try { cn.b4qaq.simplefetchdroid.util.BandLogger.record(appContext, line) } catch (_: Exception) { }
+        }
     }
 
     fun appendLocalLog(line: String) = log(line)

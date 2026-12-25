@@ -527,7 +527,7 @@ fun SyncerPickerPage() {
             row("eclipse") {
                 MochiListRow(
                     title = "Eclipse 同步器",
-                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EclipseClient.PKG,
+                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EclipseClient.PKG + "\n将以兼容模式运行",
                     chevron = true,
                     onClick = { context.startActivity(Intent(context, EclipseSyncActivity::class.java)) },
                 )
@@ -535,7 +535,7 @@ fun SyncerPickerPage() {
             row("eternal") {
                 MochiListRow(
                     title = "Eternal 天气同步器",
-                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EternalClient.PKG,
+                    subtitle = cn.b4qaq.simplefetchdroid.eclipse.EternalClient.PKG + "\n将以兼容模式运行",
                     chevron = true,
                     onClick = { context.startActivity(Intent(context, EternalSyncActivity::class.java)) },
                 )

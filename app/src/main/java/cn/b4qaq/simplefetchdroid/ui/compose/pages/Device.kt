@@ -63,16 +63,21 @@ import ui.feice.mochi.theme.darkColorScheme
 @Composable
 fun DevicesPage(activity: NextMainActivity) {
     val context = LocalContext.current
-    val view = androidx.compose.ui.platform.LocalView.current
     val rev = NextLinkManager.rev
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
 
-    fun hideIme() {
-        try {
-            val imm = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            imm?.hideSoftInputFromWindow(view.windowToken, 0)
-        } catch (_: Exception) { }
+    fun hideIme() = cn.b4qaq.simplefetchdroid.ui.compose.NextIme.hide(context)
+
+    // 与主线 MainActivity REQ_WEB 一致：直接复用原生 WebActivity（语雀教程 + 本地提取器），
+    // 避免 Compose 层背景录制 / 玻璃效果导致 WebView 灰化模糊
+    val authKeyTutorialLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            val key = res.data?.getStringExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_AUTHKEY)
+            if (!key.isNullOrEmpty()) NextNav.pendingAuthKey = key
+        }
     }
 
     var selectedMac by remember { mutableStateOf("") }
@@ -283,7 +288,15 @@ fun DevicesPage(activity: NextMainActivity) {
                     NextNav.pendingAuthKeyMac = selectedMac
                     NextNav.pendingAuthKeyName = nm
                     selectedMac = ""
-                    NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
+                    val tut = android.content.Intent(context, cn.b4qaq.simplefetchdroid.ui.WebActivity::class.java).apply {
+                        putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_URL,
+                            "https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#")
+                        putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_TITLE,
+                            context.getString(R.string.authkey_tutorial_option))
+                        putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_SHOW_DONE, true)
+                        putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_DONE_ASSET, "authkey_extractor.html")
+                    }
+                    authKeyTutorialLauncher.launch(tut)
                 },
                 MochiDialogAction("保存并连接", MochiDialogActionRole.Primary, enabled = keyValid) {
                     hideIme()

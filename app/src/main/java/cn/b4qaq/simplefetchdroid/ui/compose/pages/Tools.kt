@@ -50,8 +50,10 @@ import cn.b4qaq.simplefetchdroid.sf.SfBridge
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiDownloadButton
 import ui.feice.mochi.basic.MochiDownloadState
 import ui.feice.mochi.basic.MochiLogView
@@ -758,12 +760,13 @@ fun ManagePage() {
                     }
                 }
             }
-            for ((idx, label) in listOf("表盘", "应用", "模块").withIndex()) {
-                row("cat_$idx") {
-                    MochiListRow(
-                        title = label,
-                        trailing = { Text(if (category == idx) "✓" else "") },
-                        onClick = { category = idx },
+            row("category") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    MochiSegmentedControl(
+                        selectedIndex = category,
+                        onSelect = { category = it },
+                        items = persistentListOf("表盘", "应用", "模块"),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -201,6 +202,21 @@ object NextNav {
     }
 }
 
+/** 统一收起输入法：需同时针对当前焦点窗口与 Activity 窗口，否则 Dialog 内输入框残留的 IME insets 会使后续 MochiDialog 整体上移。 */
+object NextIme {
+    fun hide(context: android.content.Context) {
+        try {
+            val imm = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java) ?: return
+            val act = context as? android.app.Activity
+            val focused = act?.currentFocus
+            focused?.clearFocus()
+            focused?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+            act?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+            imm.hideSoftInputFromWindow(null, 0)
+        } catch (_: Exception) { }
+    }
+}
+
 class NextMainActivity : ComponentActivity() {
 
     private val permissionLauncher =
@@ -285,6 +301,9 @@ private fun AppRoot() {
         onDispose { }
     }
 
+    // 任何页面切换都确保输入法已完全收起，避免残留 IME insets 使后续 MochiDialog 偏移
+    LaunchedEffect(screen) { NextIme.hide(activity) }
+
     BackHandler(enabled = NextNav.canBack()) { NextNav.onBack() }
 
     val tabItems = remember {
@@ -366,6 +385,7 @@ private fun AppRoot() {
         // 快速绑定弹窗由主页与设置页共用，避免重复实例
         val bindReq = NextNav.bindDialogRequest
         var bindShownReq by remember { mutableIntStateOf(0) }
+        LaunchedEffect(bindReq) { if (bindReq > 0) NextIme.hide(activity) }
         if (bindReq > 0 && bindShownReq != bindReq) {
             BindDialog { bindShownReq = bindReq }
         }
