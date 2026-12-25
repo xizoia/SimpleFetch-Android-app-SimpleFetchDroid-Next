@@ -44,6 +44,7 @@ import kotlinx.collections.immutable.persistentListOf
 import cn.b4qaq.simplefetchdroid.device.DeviceSession
 import cn.b4qaq.simplefetchdroid.ui.compose.MochiWideValueRow
 import cn.b4qaq.simplefetchdroid.ui.compose.NextBackButton
+import cn.b4qaq.simplefetchdroid.ui.compose.NextDialogImeResize
 import cn.b4qaq.simplefetchdroid.ui.compose.NextLinkManager
 import cn.b4qaq.simplefetchdroid.ui.compose.NextMainActivity
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
@@ -153,6 +154,53 @@ fun DevicesPage(activity: NextMainActivity) {
                         style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
                         modifier = Modifier.clickable { macInput = ""; showManualMac = true },
                     )
+                }
+            }
+        }
+
+        // 低版本扫描诊断（Android 11 及以下 BLE 扫描需要系统「位置信息」开关与定位权限）
+        if (android.os.Build.VERSION.SDK_INT < 31) {
+            val locationOn = try {
+                val lm = context.getSystemService(android.location.LocationManager::class.java)
+                lm?.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) == true ||
+                        lm?.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER) == true ||
+                        lm?.isProviderEnabled(android.location.LocationManager.PASSIVE_PROVIDER) == true
+            } catch (_: Exception) { true }
+            val fineGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!locationOn) {
+                mochiListSection(key = "diag_location") {
+                    row("diag_location") {
+                        MochiListRow(
+                            title = "位置信息已关闭",
+                            subtitle = "Android 11 及以下开启蓝牙扫描需要系统「位置信息」开关，点按前往系统设置开启",
+                            onClick = {
+                                try {
+                                    context.startActivity(android.content.Intent(
+                                        android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                } catch (_: Exception) { }
+                            },
+                        )
+                    }
+                }
+            }
+            if (!fineGranted) {
+                mochiListSection(key = "diag_perm") {
+                    row("diag_perm") {
+                        MochiListRow(
+                            title = "缺少定位权限",
+                            subtitle = "点按重新申请定位权限（BLE 扫描必需）",
+                            onClick = { activity.requestLinkPermissions() },
+                        )
+                    }
+                }
+            }
+        }
+        if (NextLinkManager.scanError.isNotEmpty()) {
+            mochiListSection(key = "diag_error") {
+                row("diag_error") {
+                    MochiListRow(title = "扫描异常", value = NextLinkManager.scanError)
                 }
             }
         }
@@ -346,6 +394,8 @@ fun DevicesPage(activity: NextMainActivity) {
                 // 记录 Dialog 窗口 token，关闭前针对该窗口收起输入法，避免 imeAnimationTarget 残留
                 val dialogToken = LocalView.current.windowToken
                 androidx.compose.runtime.SideEffect { authKeyDialogToken = dialogToken }
+                // 低版本（Android 10 及以下）对话框窗口强制随输入法缩放，使弹窗随键盘上移
+                NextDialogImeResize()
                 MochiDialogTextField(
                     value = keyInput,
                     onValueChange = { keyInput = it },
@@ -380,6 +430,7 @@ fun DevicesPage(activity: NextMainActivity) {
                 },
             ),
             content = {
+                NextDialogImeResize()
                 MochiDialogTextField(
                     value = macInput,
                     onValueChange = { macInput = it },

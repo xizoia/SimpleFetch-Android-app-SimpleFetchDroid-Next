@@ -103,3 +103,22 @@ fun MochiWideValueRow(
         }
     }
 }
+
+/** Android 10 及以下：Dialog 窗口默认不随输入法缩放，Compose 拿不到 IME insets 高度，
+ *  MochiDialog 也就不会随键盘上移。在对话框内容里调用本助手，为对话框窗口强制
+ *  SOFT_INPUT_ADJUST_RESIZE，让低版本同样报告 IME insets。 */
+@Composable
+fun NextDialogImeResize() {
+    if (android.os.Build.VERSION.SDK_INT >= 30) return
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        try {
+            val w = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            w?.setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                        android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            )
+        } catch (_: Exception) { }
+        onDispose { }
+    }
+}

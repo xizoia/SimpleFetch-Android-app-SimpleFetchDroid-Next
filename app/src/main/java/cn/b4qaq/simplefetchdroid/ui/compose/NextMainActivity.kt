@@ -124,6 +124,32 @@ object NextNav {
     var navOp by mutableIntStateOf(0)
     /** 系统预测性返回手势进度（0..1），用于页面跟手位移与缩放预览。 */
     var backProgress by mutableFloatStateOf(0f)
+    /** 手势开始时记录的当前页：退出动画只施加于该页，不影响转场中的新页。 */
+    var gestureScreen by mutableStateOf<Screen?>(null)
+    /** 提交返回后正在飞出的一页；AnimatedContent 转场期间按 exitAnim 继续飞出，避免闪回原页。 */
+    var exitScreen by mutableStateOf<Screen?>(null)
+    /** 提交返回的飞出动画：从手势松手位置继续滑出至全幅。 */
+    val exitAnim = androidx.compose.animation.core.Animatable(0f)
+    /** 预测性返回跟手预览开关（设置页可关，关闭后返回立即退页无预览）。 */
+    var predictiveBackEnabled by mutableStateOf(true)
+
+    /** 提交返回：当前页从手势位置继续飞出屏幕，完成后清理状态。 */
+    fun beginExit(screen: Screen, from: Float) {
+        exitScreen = screen
+        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            try {
+                exitAnim.snapTo(from)
+                exitAnim.animateTo(1f, androidx.compose.animation.core.tween(200))
+            } catch (_: Exception) { }
+            exitScreen = null
+            try { exitAnim.snapTo(0f) } catch (_: Exception) { }
+        }
+    }
+
+    /** 从偏好读取预测性返回开关。 */
+    fun loadPredictiveBack() {
+        predictiveBackEnabled = try { NextLinkManager.prefs().isPredictiveBackEnabled } catch (_: Exception) { true }
+    }
     /** 快速绑定结果页请求账号页 WebView 加载的目标 URL（空表示账号主页）。 */
     var accountTargetUrl by mutableStateOf("")
     /** 一键绑定 / 前往用户中心绑定流程中，账号页顶栏显示「我已完成」。 */
@@ -193,6 +219,9 @@ object NextNav {
         hideBottomBar = false
         navOp = 0
         backProgress = 0f
+        gestureScreen = null
+        exitScreen = null
+        loadPredictiveBack()
         accountTargetUrl = ""
         bindFlowActive = false
         bindFlowUrl = ""
@@ -286,21 +315,33 @@ class NextMainActivity : ComponentActivity() {
         if (savedInstanceState == null) NextNav.reset()
         // 窗口底色跟随深浅模式，避免切换页面/底栏时露出浅色窗口背景
         syncWindowBackground()
-        // 预测性返回：跟手预览当前页面，松手提交后按 NextNav 栈退页；
+        // 预测性返回：跟手预览当前页，松手提交后当前页从手势位置继续飞出再退页；
+        // 开关关闭或无二级页时不做预览，返回立即退页。
         // MochiDialog / MochiContextMenu 的返回回调后注册，会优先接管浮层关闭
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackStarted(backEvent: androidx.activity.BackEventCompat) {
                 NextNav.backProgress = 0f
+                NextNav.gestureScreen = if (NextNav.predictiveBackEnabled && NextNav.canBack()) NextNav.current() else null
             }
             override fun handleOnBackProgressed(backEvent: androidx.activity.BackEventCompat) {
-                NextNav.backProgress = backEvent.progress.coerceIn(0f, 1f)
+                NextNav.backProgress = if (NextNav.predictiveBackEnabled && NextNav.canBack())
+                    backEvent.progress.coerceIn(0f, 1f) else 0f
             }
             override fun handleOnBackCancelled() {
                 NextNav.backProgress = 0f
+                NextNav.gestureScreen = null
             }
             override fun handleOnBackPressed() {
+                val gp = NextNav.backProgress
+                val gs = NextNav.gestureScreen
                 NextNav.backProgress = 0f
-                if (!NextNav.onBack()) {
+                NextNav.gestureScreen = null
+                val committed = NextNav.onBack()
+                // 提交后让旧页从手势位置继续飞出屏幕（200ms），避免转场开始时闪回原页画面
+                if (committed && NextNav.predictiveBackEnabled && gp > 0.02f && gs != null && gs != NextNav.current()) {
+                    NextNav.beginExit(gs, gp)
+                }
+                if (!committed) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                 }
@@ -463,14 +504,8 @@ private fun AppRoot() {
                 }
             }
             // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入；
-            // 系统预测性返回手势期间整页按进度跟手右移并轻微缩放
+            // 预测性返回手势期间仅手势记录的那一页跟手右移缩放，提交后该页继续飞出，新页不受影响
             AnimatedContent(
-                modifier = Modifier.graphicsLayer {
-                    translationX = backP * size.width * 0.75f
-                    val s = 1f - backP * 0.06f
-                    scaleX = s
-                    scaleY = s
-                },
                 targetState = screen,
                 transitionSpec = {
                     when (NextNav.navOp) {
@@ -483,7 +518,23 @@ private fun AppRoot() {
                 },
                 label = "next_nav",
             ) { target ->
-                Box(Modifier.fillMaxSize().background(scheme.surface)) {
+                // 手势预览只作用于手势开始时记录的页；提交返回后该页以 exitAnim 继续飞出，
+                // 不会因为 backProgress 归零而闪回原位
+                val layerP = when {
+                    target == NextNav.gestureScreen -> NextNav.backProgress
+                    target == NextNav.exitScreen -> NextNav.exitAnim.value
+                    else -> 0f
+                }
+                Box(
+                    Modifier.fillMaxSize().background(scheme.surface).graphicsLayer {
+                        if (layerP > 0f) {
+                            translationX = layerP * size.width * 0.75f
+                            val s = 1f - layerP * 0.06f
+                            scaleX = s
+                            scaleY = s
+                        }
+                    },
+                ) {
                     NextScreenContent(target, activity, rev, logRev)
                 }
             }
