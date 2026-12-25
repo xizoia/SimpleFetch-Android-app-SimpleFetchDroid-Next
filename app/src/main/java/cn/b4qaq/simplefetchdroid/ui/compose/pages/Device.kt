@@ -563,6 +563,16 @@ fun WebShellPage(title: String, url: String) {
                         // 允许 file:// 提取器页读取外部存储选中的文件
                         settings.allowFileAccessFromFileURLs = true
                         settings.allowUniversalAccessFromFileURLs = true
+                        settings.loadWithOverviewMode = true
+                        settings.useWideViewPort = true
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        // 伪装为 Chrome 移动端 UA，避免语雀等站点对 WebView 的拦截（与主线 WebActivity 一致）
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         webViewClient = WebViewClient()
                         webChromeClient = object : WebChromeClient() {

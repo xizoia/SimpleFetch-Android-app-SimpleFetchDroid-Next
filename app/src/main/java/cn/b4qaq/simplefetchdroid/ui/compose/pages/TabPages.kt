@@ -111,7 +111,7 @@ fun RequestsLogsPage(rev: Int, logRev: Int) {
         } else {
             LogsContent(lines = logLines, showFile = showFile, onShowFile = { showFile = it }, context = context)
         }
-        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
+        item(key = "bottom_pad") { Spacer(Modifier.height(112.dp + bottomInset)) }
     }
     val selected = detail
     if (selected != null) {
@@ -339,6 +339,7 @@ object AccountWebHost {
     var currentUrl by mutableStateOf(AccountPage.ACCOUNT_URL)
     var loading by mutableStateOf(false)
     var progress by mutableIntStateOf(0)
+    var loadedUrl = ""
 
     @SuppressLint("SetJavaScriptEnabled")
     fun ensure(context: android.content.Context, initialUrl: String): WebView {
@@ -352,6 +353,7 @@ object AccountWebHost {
                 override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     AccountWebHost.currentUrl = url
+                    AccountWebHost.loadedUrl = url
                     AccountWebHost.loading = true
                     AccountWebHost.progress = 0
                 }
@@ -374,17 +376,23 @@ object AccountWebHost {
                     AccountWebHost.progress = newProgress
                 }
             }
-            loadUrl(initialUrl)
+            loadUrl(initialUrl).also { loadedUrl = initialUrl }
         }.also { web = it }
     }
 
-    fun target(url: String) { web?.loadUrl(url) }
-    fun refresh() { web?.reload() }
+    fun target(url: String) {
+        val w = web ?: return
+        if (loadedUrl == url) return
+        loadedUrl = url
+        w.loadUrl(url)
+    }
+    fun refresh() { loadedUrl = web?.url ?: ""; web?.reload() }
 
     /** 仅在 Activity 真正退出时释放，切 Tab / 配置变化不销毁 WebView。 */
     fun releaseOnFinish() {
         try { web?.destroy() } catch (_: Exception) { }
         web = null
+        loadedUrl = ""
     }
 }
 
@@ -395,7 +403,6 @@ fun AccountTabPage() {
     // 快速绑定「一键绑定 / 前往用户中心」的目标 URL 在账号页首次组合时作为初始地址加载
     val initialUrl = remember {
         val pending = NextNav.accountTargetUrl
-        NextNav.accountTargetUrl = ""
         if (pending.isNotEmpty()) pending else AccountWebHost.currentUrl.ifEmpty { AccountPage.ACCOUNT_URL }
     }
     val currentUrl = AccountWebHost.currentUrl
@@ -495,7 +502,7 @@ fun AccountTabPage() {
                 },
                 MochiDialogAction(context.getString(R.string.bind_done_yes_short), MochiDialogActionRole.Primary) {
                     showBindDone = false
-                    NextLinkManager.prefs().isBindEntryHidden = true
+                    NextNav.hideBindEntry()
                     NextNav.bindFlowActive = false
                     NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_done_yes))
                 },

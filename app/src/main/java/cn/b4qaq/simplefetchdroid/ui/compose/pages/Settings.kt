@@ -217,7 +217,7 @@ fun SettingsNextPage() {
                 )
             }
         }
-        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
+        item(key = "bottom_pad") { Spacer(Modifier.height(112.dp + bottomInset)) }
     }
 }
 

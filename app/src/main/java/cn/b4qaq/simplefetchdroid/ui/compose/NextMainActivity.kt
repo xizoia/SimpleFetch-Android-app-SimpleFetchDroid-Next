@@ -128,6 +128,13 @@ object NextNav {
     var bindFlowUrl by mutableStateOf("")
     /** 账号页是否曾被打开过（决定一键绑定是否直接留在常驻账号 WebView）。 */
     var accountOpened by mutableStateOf(false)
+    /** 主页快速绑定入口是否已隐藏（与 Prefs 同步，跳过 / 已完成绑定后立即重组生效）。 */
+    var bindEntryHidden by mutableStateOf(false)
+    /** 隐藏主页快速绑定入口并立即刷新主页。 */
+    fun hideBindEntry() {
+        bindEntryHidden = true
+        try { NextLinkManager.prefs().isBindEntryHidden = true } catch (_: Exception) { }
+    }
     /** 设置页触发快速绑定弹窗的递增令牌。 */
     var bindDialogRequest by mutableIntStateOf(0)
     /** AuthKey 提取器回传的剪贴板 AuthKey 与目标设备（与主线 pendingAuthKeyDevice 一致）。 */
@@ -184,6 +191,7 @@ object NextNav {
         accountTargetUrl = ""
         bindFlowActive = false
         bindFlowUrl = ""
+        bindEntryHidden = try { NextLinkManager.prefs().isBindEntryHidden } catch (_: Exception) { false }
         bindDialogRequest = 0
         pendingAuthKey = ""
         pendingAuthKeyMac = ""
@@ -306,6 +314,9 @@ private fun AppRoot() {
 
     // 底部毛玻璃采样源：录制页面底部条带供 MochiTabBar 模糊折射
     val tabBackdrop = rememberMochiBackdrop(scheme.surface)
+    // WebView 不能被离屏图形层录制（会导致 AuthKey 提取器整页灰化、账号页局部异常）；
+    // 仅在非 WebView 的四个根 Tab 上启用背景采样，其余页面直接合成。
+    val captureBackdrop = showBottomBar && screen != Screen.Account
 
     // 整屏底色与主题同步，切页淡入淡出时不会露出白色窗口背景
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
@@ -313,7 +324,7 @@ private fun AppRoot() {
         // 背景录制源与毛玻璃底栏保持兄弟节点，避免玻璃采样自身。
         Box(
             Modifier.fillMaxSize()
-                .mochiBackdropSource(tabBackdrop)
+                .then(if (captureBackdrop) Modifier.mochiBackdropSource(tabBackdrop) else Modifier)
                 .padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
             // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入
@@ -366,7 +377,7 @@ private fun AppRoot() {
                 items = tabItems,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp),
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
                 // 毛玻璃（Frosted）底栏，采样页面底部条带而非纯色融球
                 material = MochiGlass(MochiGlassStyle.Frosted),
                 backdrop = tabBackdrop,
@@ -591,7 +602,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
         }
 
         // 绑定账号卡片（跳过或确认已完成绑定后从主页移除，设置页仍可再次进入）
-        if (!p.isBindEntryHidden) {
+        if (!NextNav.bindEntryHidden) {
             mochiListSection(key = "bind") {
                 row("bind") {
                     MochiListRow(
@@ -709,6 +720,6 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
         }
         // 透明底部留白：最后一项可滚到胶囊上方，不生成空白卡片，内容可透过底栏背后
-        item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
+        item(key = "bottom_pad") { Spacer(Modifier.height(112.dp + bottomInset)) }
     }
 }

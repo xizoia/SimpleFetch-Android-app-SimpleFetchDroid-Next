@@ -206,17 +206,23 @@ fun BindDialog(onDismiss: () -> Unit) {
         onDispose { stopTasks() }
     }
 
-    /** 与主线 openAccountBindPage 一致：复用账号 Tab 常驻 WebView，打开过账号页后直接保留在账号不再跳独立绑定页。 */
+    /** 与主线 openAccountBindPage 一致：切到账号 Tab 并在常驻 WebView 中加载目标绑定页。 */
     fun openAccountBindPage(url: String) {
         NextNav.bindFlowUrl = url
-        NextNav.accountTargetUrl = url
         NextNav.bindFlowActive = true
-        if (NextNav.accountOpened) {
-            // 已经打开过账号页：直接让常驻 WebView 加载目标，停留在账号页
-            if (NextNav.tab != NextTab.ACCOUNT.ordinal) NextNav.select(NextTab.ACCOUNT.ordinal)
-            else AccountWebHost.target(url).also { NextNav.accountTargetUrl = "" }
+        val web = AccountWebHost.web
+        if (web != null) {
+            // 常驻 WebView 已存在：直接加载目标并取消待打开地址
+            NextNav.accountTargetUrl = ""
+            AccountWebHost.target(url)
         } else {
-            NextNav.select(NextTab.ACCOUNT.ordinal)
+            // 账号页尚未组合：由首次组合的 initialUrl 加载目标
+            NextNav.accountTargetUrl = url
+        }
+        NextNav.select(NextTab.ACCOUNT.ordinal)
+        // 账号页已挂载但 WebView 尚未完成初始化的兜底
+        if (AccountWebHost.web == null) {
+            NextNav.accountTargetUrl = url
         }
     }
 
@@ -268,7 +274,7 @@ fun BindDialog(onDismiss: () -> Unit) {
         actions = when (phase) {
             0 -> persistentListOf(
                 MochiDialogAction(context.getString(R.string.bind_skip), MochiDialogActionRole.Default) {
-                    NextLinkManager.prefs().isBindEntryHidden = true
+                    NextNav.hideBindEntry()
                     stopTasks(); onDismiss()
                 },
                 MochiDialogAction(context.getString(android.R.string.cancel), MochiDialogActionRole.Cancel) {
