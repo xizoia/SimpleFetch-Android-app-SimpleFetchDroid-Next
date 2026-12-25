@@ -30,6 +30,12 @@ public final class Prefs {
         return sp.getString("name_" + mac, "").trim();
     }
 
+    /** 移除已保存的 AuthKey 与设备名称（连接设备页长按「移除设备」）。 */
+    public void removeDevice(String mac) {
+        if (mac == null || mac.isEmpty()) return;
+        sp.edit().remove("key_" + mac).remove("name_" + mac).apply();
+    }
+
 
     /**
      * 连接传输方式：auto（已系统配对优先 SPP，否则 BLE，BLE 失败自动回退 SPP）、

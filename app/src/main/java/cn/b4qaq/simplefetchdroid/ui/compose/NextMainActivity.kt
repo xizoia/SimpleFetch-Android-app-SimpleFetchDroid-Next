@@ -3,7 +3,6 @@ package cn.b4qaq.simplefetchdroid.ui.compose
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -28,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -121,6 +122,8 @@ object NextNav {
     var hideBottomBar by mutableStateOf(false)
     /** 导航方向：1=进入子页，-1=返回，0=切 Tab。 */
     var navOp by mutableIntStateOf(0)
+    /** 系统预测性返回手势进度（0..1），用于页面跟手位移与缩放预览。 */
+    var backProgress by mutableFloatStateOf(0f)
     /** 快速绑定结果页请求账号页 WebView 加载的目标 URL（空表示账号主页）。 */
     var accountTargetUrl by mutableStateOf("")
     /** 一键绑定 / 前往用户中心绑定流程中，账号页顶栏显示「我已完成」。 */
@@ -189,6 +192,7 @@ object NextNav {
         tab = 0
         hideBottomBar = false
         navOp = 0
+        backProgress = 0f
         accountTargetUrl = ""
         bindFlowActive = false
         bindFlowUrl = ""
@@ -204,15 +208,28 @@ object NextNav {
 
 /** 统一收起输入法：需同时针对当前焦点窗口与 Activity 窗口，否则 Dialog 内输入框残留的 IME insets 会使后续 MochiDialog 整体上移。 */
 object NextIme {
-    fun hide(context: android.content.Context) {
+    fun hide(context: android.content.Context, dialogToken: android.os.IBinder? = null) {
         try {
-            val imm = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java) ?: return
             val act = context as? android.app.Activity
+            val imm = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             val focused = act?.currentFocus
             focused?.clearFocus()
-            focused?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
-            act?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
-            imm.hideSoftInputFromWindow(null, 0)
+            if (imm != null) {
+                // 输入框位于 MochiDialog 独立窗口时，必须针对该窗口 token 收起
+                dialogToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+                focused?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+                act?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+            }
+            if (act != null) {
+                // adjustNothing 下 Dialog 窗口销毁后 Compose 的 imeAnimationTarget 可能残留键盘高度，
+                // 使后续 MochiDialog 整体上移；显式隐藏 IME 并强制重发 insets 将目标归零
+                try {
+                    androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+                } catch (_: Exception) { }
+                act.window.decorView.requestApplyInsets()
+                act.window.decorView.post { act.window.decorView.requestApplyInsets() }
+            }
         } catch (_: Exception) { }
     }
 }
@@ -230,6 +247,26 @@ class NextMainActivity : ComponentActivity() {
         if (savedInstanceState == null) NextNav.reset()
         // 窗口底色跟随深浅模式，避免切换页面/底栏时露出浅色窗口背景
         syncWindowBackground()
+        // 预测性返回：跟手预览当前页面，松手提交后按 NextNav 栈退页；
+        // MochiDialog / MochiContextMenu 的返回回调后注册，会优先接管浮层关闭
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackStarted(backEvent: androidx.activity.BackEventCompat) {
+                NextNav.backProgress = 0f
+            }
+            override fun handleOnBackProgressed(backEvent: androidx.activity.BackEventCompat) {
+                NextNav.backProgress = backEvent.progress.coerceIn(0f, 1f)
+            }
+            override fun handleOnBackCancelled() {
+                NextNav.backProgress = 0f
+            }
+            override fun handleOnBackPressed() {
+                NextNav.backProgress = 0f
+                if (!NextNav.onBack()) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         setContent {
             val initial = remember { ThemeController(NextTheme.schemeMode(this), keyColor = Color(0xFF3D7DFE)) }
             if (NextNav.themeController == null) NextNav.themeController = initial
@@ -253,6 +290,21 @@ class NextMainActivity : ComponentActivity() {
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg))
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从 WebActivity / 系统设置返回时强制重发 insets 并让常驻账号 WebView 重新布局，
+        // 避免输入法残留导致后续 MochiDialog 偏移、账号网页侧边栏错位
+        window.decorView.post {
+            NextIme.hide(this)
+            try { AccountWebHost.web?.requestLayout() } catch (_: Exception) { }
+            try { AccountWebHost.web?.invalidate() } catch (_: Exception) { }
+            // 通知网页重新计算视口，修复输入法收起后 position:fixed 侧边栏面板错位
+            try {
+                AccountWebHost.web?.evaluateJavascript("window.dispatchEvent(new Event('resize'));", null)
+            } catch (_: Exception) { }
+        }
     }
 
     override fun onDestroy() {
@@ -304,7 +356,6 @@ private fun AppRoot() {
     // 任何页面切换都确保输入法已完全收起，避免残留 IME insets 使后续 MochiDialog 偏移
     LaunchedEffect(screen) { NextIme.hide(activity) }
 
-    BackHandler(enabled = NextNav.canBack()) { NextNav.onBack() }
 
     val tabItems = remember {
         persistentListOf(
@@ -346,8 +397,16 @@ private fun AppRoot() {
                 .then(if (captureBackdrop) Modifier.mochiBackdropSource(tabBackdrop) else Modifier)
                 .padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
-            // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入
+            // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入；
+            // 系统预测性返回手势期间整页按进度跟手右移并轻微缩放
+            val backP = if (NextNav.canBack()) NextNav.backProgress else 0f
             AnimatedContent(
+                modifier = Modifier.graphicsLayer {
+                    translationX = backP * size.width * 0.75f
+                    val s = 1f - backP * 0.06f
+                    scaleX = s
+                    scaleY = s
+                },
                 targetState = screen,
                 transitionSpec = {
                     when (NextNav.navOp) {
@@ -629,7 +688,7 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                         title = "快速绑定到 MingChengAPI 账号",
                         subtitle = "读取设备信息与 APIKEY，结果可逐项复制",
                         chevron = true,
-                        onClick = { NextNav.bindDialogRequest++ },
+                        onClick = { NextIme.hide(activity); NextNav.bindDialogRequest++ },
                     )
                 }
             }

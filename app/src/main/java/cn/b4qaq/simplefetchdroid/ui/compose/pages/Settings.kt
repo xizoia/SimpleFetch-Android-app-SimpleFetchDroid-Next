@@ -196,7 +196,10 @@ fun SettingsNextPage() {
                     title = context.getString(R.string.set_bind_entry_title),
                     subtitle = context.getString(R.string.set_bind_entry_desc),
                     chevron = true,
-                    onClick = { NextNav.bindDialogRequest++ },
+                    onClick = {
+                        cn.b4qaq.simplefetchdroid.ui.compose.NextIme.hide(context)
+                        NextNav.bindDialogRequest++
+                    },
                 )
             }
         }

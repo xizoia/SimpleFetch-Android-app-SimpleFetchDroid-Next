@@ -114,6 +114,13 @@ public class EclipseSyncActivity extends BaseActivity {
         super.onBackPressed();
     }
 
+    /** 与 MochiPageTransition.IosPush 返回一致：底层页 30% 视差回位、当前页全幅右滑退出。 */
+    @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(R.anim.mochi_ios_pop_enter, R.anim.mochi_ios_pop_exit);
+    }
+
     /** 概览展开/收起切换。 */
     private void toggleOverview() {
         applyOverviewVisibility(!overviewExpanded);

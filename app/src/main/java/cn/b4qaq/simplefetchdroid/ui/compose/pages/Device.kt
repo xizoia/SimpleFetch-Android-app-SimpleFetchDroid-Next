@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,10 +49,12 @@ import cn.b4qaq.simplefetchdroid.ui.compose.NextMainActivity
 import cn.b4qaq.simplefetchdroid.ui.compose.Screen
 import cn.b4qaq.simplefetchdroid.ui.compose.NextNav
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogTextField
+import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
@@ -67,7 +70,10 @@ fun DevicesPage(activity: NextMainActivity) {
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
 
-    fun hideIme() = cn.b4qaq.simplefetchdroid.ui.compose.NextIme.hide(context)
+    // AuthKey 对话框所在独立窗口的 token：输入框唤起的是 Dialog 窗口的输入法，
+    // 若仅对 Activity 窗口收起，关闭 Dialog 后 imeAnimationTarget 会残留，导致后续弹窗整体上移
+    var authKeyDialogToken by remember { mutableStateOf<android.os.IBinder?>(null) }
+    fun hideIme() = cn.b4qaq.simplefetchdroid.ui.compose.NextIme.hide(context, authKeyDialogToken)
 
     // 与主线 MainActivity REQ_WEB 一致：直接复用原生 WebActivity（语雀教程 + 本地提取器），
     // 避免 Compose 层背景录制 / 玻璃效果导致 WebView 灰化模糊
@@ -168,23 +174,48 @@ fun DevicesPage(activity: NextMainActivity) {
                             else p.getDeviceName(mac).ifEmpty { mac }
                     val entry = entries.firstOrNull { it.mac == mac }
                     row("k_$mac") {
-                        MochiWideValueRow(
-                            title = nm,
-                            value = when {
-                                entry?.session?.isAuthed() == true -> "已连接"
-                                entry?.connecting == true -> "连接中…"
-                                else -> "连接"
-                            },
-                            subtitle = mac + " · 已保存 AuthKey",
-                            onClick = {
-                                if (entry != null) {
-                                    NextLinkManager.disconnect(mac, true)
-                                } else if (dev != null) {
-                                    connectOrAsk(dev, nm)
-                                }
-                            },
-                        )
+                        MochiContextMenu(
+                            items = persistentListOf(
+                                MochiItem(label = "更改 AuthKey", onClick = {
+                                    hideIme()
+                                    selectedMac = mac
+                                    keyInput = ""
+                                }),
+                                MochiItem(label = "移除设备", destructive = true, divider = true, onClick = {
+                                    hideIme()
+                                    if (entry != null) NextLinkManager.disconnect(mac, true)
+                                    p.removeDevice(mac)
+                                    NextLinkManager.notifyChanged()
+                                }),
+                            ),
+                            cornerRadius = 18.dp,
+                        ) {
+                            MochiWideValueRow(
+                                title = nm,
+                                value = when {
+                                    entry?.session?.isAuthed() == true -> "已连接"
+                                    entry?.connecting == true -> "连接中…"
+                                    else -> "连接"
+                                },
+                                subtitle = mac + " · 已保存 AuthKey",
+                                onClick = {
+                                    if (entry != null) {
+                                        NextLinkManager.disconnect(mac, true)
+                                    } else if (dev != null) {
+                                        connectOrAsk(dev, nm)
+                                    }
+                                },
+                            )
+                        }
                     }
+                }
+                row("saved_hint") {
+                    ui.feice.mochi.basic.Text(
+                        "长按可修改AuthKey或移除设备",
+                        color = scheme.onSurfaceVariant,
+                        style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -309,6 +340,9 @@ fun DevicesPage(activity: NextMainActivity) {
                 },
             ),
             content = {
+                // 记录 Dialog 窗口 token，关闭前针对该窗口收起输入法，避免 imeAnimationTarget 残留
+                val dialogToken = LocalView.current.windowToken
+                androidx.compose.runtime.SideEffect { authKeyDialogToken = dialogToken }
                 MochiDialogTextField(
                     value = keyInput,
                     onValueChange = { keyInput = it },

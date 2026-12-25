@@ -197,6 +197,13 @@ public class EternalSyncActivity extends BaseActivity {
         super.onBackPressed();
     }
 
+    /** 与 MochiPageTransition.IosPush 返回一致：底层页 30% 视差回位、当前页全幅右滑退出。 */
+    @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(R.anim.mochi_ios_pop_enter, R.anim.mochi_ios_pop_exit);
+    }
+
     // ==================== 全屏查看层 ====================
 
     private void showFullscreen(String title, String content) {

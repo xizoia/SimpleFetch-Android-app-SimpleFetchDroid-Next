@@ -518,6 +518,14 @@ fun SyncerPickerPage() {
     val context = LocalContext.current
     val dev = NextLinkManager.prefs().isDeveloperModeEnabled
 
+    /** 按 MochiPageTransition.IosPush 参数启动原生同步器页：新页全幅推入，旧页 30% 视差压暗。 */
+    fun openSyncer(cls: Class<*>) {
+        context.startActivity(Intent(context, cls))
+        (context as? android.app.Activity)?.overridePendingTransition(
+            R.anim.mochi_ios_push_enter, R.anim.mochi_ios_push_exit
+        )
+    }
+
     MochiLazyLargeTitleScaffold(
         title = "设备上应用同步器",
         listState = NextNav.listStateFor("syncerpicker"),
@@ -529,7 +537,7 @@ fun SyncerPickerPage() {
                     title = "Eclipse 同步器",
                     subtitle = cn.b4qaq.simplefetchdroid.eclipse.EclipseClient.PKG + "\n将以兼容模式运行",
                     chevron = true,
-                    onClick = { context.startActivity(Intent(context, EclipseSyncActivity::class.java)) },
+                    onClick = { openSyncer(EclipseSyncActivity::class.java) },
                 )
             }
             row("eternal") {
@@ -537,7 +545,7 @@ fun SyncerPickerPage() {
                     title = "Eternal 天气同步器",
                     subtitle = cn.b4qaq.simplefetchdroid.eclipse.EternalClient.PKG + "\n将以兼容模式运行",
                     chevron = true,
-                    onClick = { context.startActivity(Intent(context, EternalSyncActivity::class.java)) },
+                    onClick = { openSyncer(EternalSyncActivity::class.java) },
                 )
             }
             if (dev) {
