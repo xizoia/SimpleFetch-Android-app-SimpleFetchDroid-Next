@@ -2,6 +2,7 @@ package cn.b4qaq.simplefetchdroid.ui.compose.pages
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -56,7 +57,6 @@ import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogScrollContent
 import ui.feice.mochi.basic.MochiLogView
-import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
@@ -410,6 +410,7 @@ fun AccountTabPage() {
     val progress = AccountWebHost.progress
     var webRef by remember { mutableStateOf<WebView?>(null) }
     var showBindDone by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
 
@@ -463,12 +464,8 @@ fun AccountTabPage() {
                     }
                     Spacer(Modifier.width(6.dp))
                 }
-                MochiSwitch(
-                    checked = NextNav.hideBottomBar,
-                    onCheckedChange = { NextNav.hideBottomBar = it },
-                )
-                Spacer(Modifier.width(6.dp))
-                MochiButton(onClick = { AccountWebHost.refresh() }) { Text("刷新") }
+                // 右上角更多选项：刷新 / 在浏览器中打开此页面 / 隐藏(显示)底部栏
+                MochiButton(onClick = { showMore = true }) { Text("更多") }
             }
             if (loading) {
                 Box(Modifier.fillMaxWidth().height(2.dp).background(scheme.surfaceContainer)) {
@@ -505,6 +502,38 @@ fun AccountTabPage() {
                     NextNav.hideBindEntry()
                     NextNav.bindFlowActive = false
                     NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_done_yes))
+                },
+            ),
+        )
+    }
+    // 右上角更多选项：刷新 / 在浏览器中打开此页面 / 隐藏(显示)底部栏
+    if (showMore) {
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { showMore = false },
+            title = "更多选项",
+            actions = persistentListOf(
+                MochiDialogAction("刷新", MochiDialogActionRole.Default) {
+                    showMore = false
+                    AccountWebHost.refresh()
+                },
+                MochiDialogAction("在浏览器中打开此页面", MochiDialogActionRole.Default) {
+                    showMore = false
+                    val url = AccountWebHost.currentUrl
+                    if (url.startsWith("http")) {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "未找到可用的浏览器", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                MochiDialogAction(
+                    if (NextNav.hideBottomBar) "显示底部栏" else "隐藏底部栏",
+                    MochiDialogActionRole.Default,
+                ) {
+                    showMore = false
+                    NextNav.hideBottomBar = !NextNav.hideBottomBar
                 },
             ),
         )

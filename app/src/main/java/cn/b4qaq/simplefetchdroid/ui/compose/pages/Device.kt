@@ -327,7 +327,10 @@ fun DevicesPage(activity: NextMainActivity) {
                         putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_SHOW_DONE, true)
                         putExtra(cn.b4qaq.simplefetchdroid.ui.WebActivity.EXTRA_DONE_ASSET, "authkey_extractor.html")
                     }
-                    authKeyTutorialLauncher.launch(tut)
+                    // 先等输入法收起动画与 insets 重发完成再跳转：若立即 startActivity，
+                    // Activity 在输入法隐藏前就被暂停，Activity 窗口的 insets 状态会残留键盘高度，
+                    // 返回后所有 MochiDialog 均整体上移
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ authKeyTutorialLauncher.launch(tut) }, 160)
                 },
                 MochiDialogAction("保存并连接", MochiDialogActionRole.Primary, enabled = keyValid) {
                     hideIme()

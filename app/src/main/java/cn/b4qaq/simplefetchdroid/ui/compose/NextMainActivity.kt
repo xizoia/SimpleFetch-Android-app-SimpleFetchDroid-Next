@@ -221,16 +221,55 @@ object NextIme {
                 act?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
             }
             if (act != null) {
-                // adjustNothing 下 Dialog 窗口销毁后 Compose 的 imeAnimationTarget 可能残留键盘高度，
-                // 使后续 MochiDialog 整体上移；显式隐藏 IME 并强制重发 insets 将目标归零
                 try {
                     androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
                         .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
                 } catch (_: Exception) { }
+                // MochiDialog 的偏移在调用方组合中按 foundation 的 imeAnimationTarget 计算。
+                // 输入法在其他窗口（MochiDialog/子 Activity）唤起后，Activity 窗口客户端缓存的
+                // InsetsState 可能停留在键盘展开状态，requestApplyInsets 只会重发这份陈旧状态。
+                // 这里强制窗口属性变化触发一次真正的 relayout，让系统重发最新 insets。
+                try {
+                    val attrs = act.window.attributes
+                    val cur = attrs.softInputMode
+                    attrs.softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                            (cur and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+                    act.window.attributes = attrs
+                    attrs.softInputMode = cur
+                    act.window.attributes = attrs
+                } catch (_: Exception) { }
                 act.window.decorView.requestApplyInsets()
                 act.window.decorView.post { act.window.decorView.requestApplyInsets() }
+                // 兜底：直接把 Compose 记录的 imeAnimationTarget 归零（R8 混淆后反射失败则静默跳过）
+                try {
+                    val root = findComposeView(act.window.decorView)
+                    if (root != null) {
+                        val comp = Class.forName("androidx.compose.foundation.layout.WindowInsetsHolder\$Companion")
+                        val inst = comp.getDeclaredField("Companion").get(null)
+                        val getFor = comp.methods.firstOrNull { it.name == "getOrCreateFor" }
+                        val holder = getFor?.invoke(inst, root)
+                        val upd = holder?.javaClass?.methods?.firstOrNull { it.name == "updateImeAnimationTarget" }
+                        val zero = androidx.core.view.WindowInsetsCompat.Builder()
+                            .setInsets(
+                                androidx.core.view.WindowInsetsCompat.Type.ime(),
+                                androidx.core.graphics.Insets.of(0, 0, 0, 0),
+                            ).build()
+                        upd?.invoke(holder, zero)
+                    }
+                } catch (_: Throwable) { }
             }
         } catch (_: Exception) { }
+    }
+
+    /** 递归查找组合根视图（AndroidComposeView），其 LocalView 对应 Activity 组合的 WindowInsetsHolder。 */
+    private fun findComposeView(v: android.view.View): android.view.View? {
+        if (v.javaClass.name == "androidx.compose.ui.platform.AndroidComposeView") return v
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount) {
+                findComposeView(v.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
     }
 }
 
@@ -397,9 +436,34 @@ private fun AppRoot() {
                 .then(if (captureBackdrop) Modifier.mochiBackdropSource(tabBackdrop) else Modifier)
                 .padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
+            // 系统预测性返回手势进度（0..1），用于页面跟手位移与缩放预览
+            val backP = if (NextNav.canBack()) NextNav.backProgress else 0f
+            // 手势期间在当前页下方渲染返回目标页（iOS 侧推预览）：
+            // 目标页初始缩小并压暗，随进度放大提亮；账号页常驻 WebView 不能重复组合，跳过预览
+            val stack = NextNav.tabStacks[NextNav.tab]
+            val backTarget: Screen? = when {
+                stack.size >= 2 -> stack[stack.size - 2]
+                stack.size == 1 -> NextNav.rootOf(NextNav.tab)
+                NextNav.tab != 0 -> Screen.Home
+                else -> null
+            }
+            if (backP > 0f && backTarget != null && backTarget != Screen.Account) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            val s = 1f - 0.06f * (1f - backP)
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .background(scheme.surface),
+                ) {
+                    NextScreenContent(backTarget, activity, rev, logRev)
+                    // 顶页未完全滑走时压暗底层，进度越大越亮
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * (1f - backP))))
+                }
+            }
             // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入；
             // 系统预测性返回手势期间整页按进度跟手右移并轻微缩放
-            val backP = if (NextNav.canBack()) NextNav.backProgress else 0f
             AnimatedContent(
                 modifier = Modifier.graphicsLayer {
                     translationX = backP * size.width * 0.75f
@@ -420,24 +484,7 @@ private fun AppRoot() {
                 label = "next_nav",
             ) { target ->
                 Box(Modifier.fillMaxSize().background(scheme.surface)) {
-                when (target) {
-                    Screen.Home -> HomeScreen(activity, rev, logRev)
-                    Screen.RequestsLogs -> RequestsLogsPage(rev, logRev)
-                    Screen.Account -> AccountTabPage()
-                    Screen.Settings -> SettingsNextPage()
-                    Screen.Devices -> DevicesPage(activity)
-                    Screen.DeviceInfo -> DeviceInfoPage()
-                    Screen.Manage -> ManagePage()
-                    Screen.AppBridge -> AppBridgePage()
-                    Screen.Install -> InstallPage()
-                    Screen.SyncerPicker -> SyncerPickerPage()
-                    Screen.FileDrop -> FileDropPage()
-                    Screen.WsBridge -> WsBridgePage()
-                    Screen.NotifSync -> NotificationSyncPage()
-                    Screen.Logs -> LogsPage()
-                    Screen.About -> AboutPage()
-                    is Screen.Web -> WebShellPage(target.title, target.url)
-                }
+                    NextScreenContent(target, activity, rev, logRev)
                 }
             }
         }
@@ -476,6 +523,29 @@ private fun AppRoot() {
             )
             }
         }
+    }
+}
+
+/** 单个页面的内容（主栈与预测性返回预览共用）。 */
+@Composable
+private fun NextScreenContent(screen: Screen, activity: NextMainActivity, rev: Int, logRev: Int) {
+    when (screen) {
+        Screen.Home -> HomeScreen(activity, rev, logRev)
+        Screen.RequestsLogs -> RequestsLogsPage(rev, logRev)
+        Screen.Account -> AccountTabPage()
+        Screen.Settings -> SettingsNextPage()
+        Screen.Devices -> DevicesPage(activity)
+        Screen.DeviceInfo -> DeviceInfoPage()
+        Screen.Manage -> ManagePage()
+        Screen.AppBridge -> AppBridgePage()
+        Screen.Install -> InstallPage()
+        Screen.SyncerPicker -> SyncerPickerPage()
+        Screen.FileDrop -> FileDropPage()
+        Screen.WsBridge -> WsBridgePage()
+        Screen.NotifSync -> NotificationSyncPage()
+        Screen.Logs -> LogsPage()
+        Screen.About -> AboutPage()
+        is Screen.Web -> WebShellPage(screen.title, screen.url)
     }
 }
 
