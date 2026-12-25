@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
@@ -348,6 +349,19 @@ object AccountWebHost {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            // 平板适配：宽视口 + 概览模式，配合网页 meta viewport 全宽渲染；
+            // 锁定 textZoom 避免平板系统字体缩放把网页布局撑破
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.textZoom = 100
+            // 保活 WebView 在平板旋转 / 窗口尺寸变化后残留 scrollX，会把网页整体平移出视口
+            // （表现为网页内容偏移到屏幕一侧、另一侧露出空白）；宽度变化时归零水平滚动
+            addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+                if (r - l != oldR - oldL) {
+                    val y = scrollY
+                    post { scrollTo(0, y) }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = false
@@ -443,8 +457,13 @@ fun AccountTabPage() {
 
     BackHandler { goBackWebOrHome() }
 
-    Box(Modifier.fillMaxSize().background(scheme.surface)) {
-        Column(Modifier.fillMaxSize()) {
+    // 平板适配：屏宽 ≥600dp 时账号页整体限宽 760dp 居中，避免网页在超宽屏上拉伸/错位
+    val isTablet = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    Box(
+        Modifier.fillMaxSize().background(scheme.surface),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(Modifier.fillMaxSize().then(if (isTablet) Modifier.widthIn(max = 760.dp) else Modifier)) {
             // 顶栏：主页 / 实时网址 / 隐藏底栏 / 刷新（对应 SF 账号页顶栏）
             // windowInsetsPadding 防止状态栏遮挡顶栏
             Row(
