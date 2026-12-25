@@ -58,8 +58,9 @@ fun BindDialog(onDismiss: () -> Unit) {
     var deviceId by remember { mutableStateOf<String?>(null) }
     var serial by remember { mutableStateOf<String?>(null) }
     var apiKey by remember { mutableStateOf<String?>(null) }
+    // 第一页弹窗即按当前已桥接快应用渲染来源，避免明明桥接了应用仍显示「未知」
     var sourceDesc by remember {
-        mutableStateOf(context.getString(R.string.bind_source_unknown))
+        mutableStateOf(resolveBindSource(context))
     }
     var secondTask by remember { mutableStateOf<Runnable?>(null) }
     var timeoutTask by remember { mutableStateOf<Runnable?>(null) }
@@ -172,16 +173,7 @@ fun BindDialog(onDismiss: () -> Unit) {
             return
         }
         product = null; deviceId = null; serial = null; apiKey = null
-        val connected = bridge.getConnectedPackages()
-        val desc = StringBuilder()
-        val apps = NextLinkManager.entryFor(NextLinkManager.activeMac)?.apps
-        for (pkg in connected) {
-            if (desc.isNotEmpty()) desc.append('、')
-            val app = apps?.get(pkg)
-            val nm = if (app != null && !app.appName.isNullOrEmpty()) app.appName else pkg
-            desc.append(if (nm == pkg) pkg else "$nm（$pkg）")
-        }
-        sourceDesc = desc.toString().ifEmpty { context.getString(R.string.bind_source_unknown) }
+        sourceDesc = resolveBindSource(context)
         NextLinkManager.appendLocalLog(
             context.getString(R.string.bind_log_source, sourceDesc)
         )
@@ -214,6 +206,20 @@ fun BindDialog(onDismiss: () -> Unit) {
         onDispose { stopTasks() }
     }
 
+    /** 与主线 openAccountBindPage 一致：复用账号 Tab 常驻 WebView，打开过账号页后直接保留在账号不再跳独立绑定页。 */
+    fun openAccountBindPage(url: String) {
+        NextNav.bindFlowUrl = url
+        NextNav.accountTargetUrl = url
+        NextNav.bindFlowActive = true
+        if (NextNav.accountOpened) {
+            // 已经打开过账号页：直接让常驻 WebView 加载目标，停留在账号页
+            if (NextNav.tab != NextTab.ACCOUNT.ordinal) NextNav.select(NextTab.ACCOUNT.ordinal)
+            else AccountWebHost.target(url).also { NextNav.accountTargetUrl = "" }
+        } else {
+            NextNav.select(NextTab.ACCOUNT.ordinal)
+        }
+    }
+
     /** 一键绑定：与主线 openBindOneKey 一致，拼接 /bind?deviceName=&deviceId=&onlyId= 并在账号 Tab 打开。 */
     fun openBindOneKey() {
         if (product == null || deviceId == null || serial == null) {
@@ -225,9 +231,7 @@ fun BindDialog(onDismiss: () -> Unit) {
                 "&onlyId=" + Uri.encode(serial)
         NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_onekey) + url)
         stopTasks()
-        NextNav.accountTargetUrl = url
-        NextNav.bindFlowActive = true
-        NextNav.select(NextTab.ACCOUNT.ordinal)
+        openAccountBindPage(url)
         onDismiss()
     }
 
@@ -263,6 +267,10 @@ fun BindDialog(onDismiss: () -> Unit) {
         dismissOnOutsideTap = phase != 1,
         actions = when (phase) {
             0 -> persistentListOf(
+                MochiDialogAction(context.getString(R.string.bind_skip), MochiDialogActionRole.Default) {
+                    NextLinkManager.prefs().isBindEntryHidden = true
+                    stopTasks(); onDismiss()
+                },
                 MochiDialogAction(context.getString(android.R.string.cancel), MochiDialogActionRole.Cancel) {
                     stopTasks(); onDismiss()
                 },
@@ -298,9 +306,7 @@ fun BindDialog(onDismiss: () -> Unit) {
                 MochiDialogAction(context.getString(R.string.bind_goto_user), MochiDialogActionRole.Default) {
                     stopTasks()
                     NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_open_user))
-                    NextNav.accountTargetUrl = AccountPage.DEVICES_URL
-                    NextNav.bindFlowActive = true
-                    NextNav.select(NextTab.ACCOUNT.ordinal)
+                    openAccountBindPage(AccountPage.DEVICES_URL)
                     onDismiss()
                 },
             )
@@ -365,6 +371,22 @@ fun BindDialog(onDismiss: () -> Unit) {
             }
         },
     )
+}
+
+/** 与主线 MainActivity.resolveBindSource 一致：按当前已桥接快应用拼出来源描述。 */
+private fun resolveBindSource(context: android.content.Context): String {
+    val bridge = NextLinkManager.activeBridge() ?: return context.getString(R.string.bind_source_unknown)
+    val targets = bridge.getConnectedPackages()
+    if (targets.isEmpty()) return context.getString(R.string.bind_source_unknown)
+    val apps = NextLinkManager.entryFor(NextLinkManager.activeMac)?.apps
+    val desc = StringBuilder()
+    for (pkg in targets) {
+        if (desc.isNotEmpty()) desc.append('、')
+        val app = apps?.get(pkg)
+        val nm = if (app != null && !app.appName.isNullOrEmpty()) app.appName else pkg
+        if (nm == pkg) desc.append(pkg) else desc.append(nm).append('（').append(pkg).append('）')
+    }
+    return desc.toString().ifEmpty { context.getString(R.string.bind_source_unknown) }
 }
 
 private fun jsonFindString(node: Any?, key: String): String? {

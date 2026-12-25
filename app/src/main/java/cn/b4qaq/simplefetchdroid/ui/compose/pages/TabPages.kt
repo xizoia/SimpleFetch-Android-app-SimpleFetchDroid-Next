@@ -402,8 +402,11 @@ fun AccountTabPage() {
     val loading = AccountWebHost.loading
     val progress = AccountWebHost.progress
     var webRef by remember { mutableStateOf<WebView?>(null) }
+    var showBindDone by remember { mutableStateOf(false) }
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
+
+    LaunchedEffect(Unit) { NextNav.accountOpened = true }
 
     // 账号页已挂载时收到新的绑定跳转目标，仅此时主动加载一次
     LaunchedEffect(NextNav.accountTargetUrl) {
@@ -414,10 +417,23 @@ fun AccountTabPage() {
         }
     }
 
-    BackHandler {
-        if (webRef?.canGoBack() == true) webRef?.goBack()
+    fun goBackWebOrHome() {
+        val w = AccountWebHost.web ?: webRef
+        if (w?.canGoBack() == true) w.goBack()
         else NextNav.select(0)
     }
+
+    /** 与主线 AccountPage.goWebHome + showBindDoneDialog 一致：网页回首页并弹出完成确认。 */
+    fun completeBindFlow() {
+        NextNav.bindFlowActive = false
+        val w = AccountWebHost.web
+        if (w != null && w.url != AccountPage.ACCOUNT_URL) {
+            AccountWebHost.target(AccountPage.ACCOUNT_URL)
+        }
+        showBindDone = true
+    }
+
+    BackHandler { goBackWebOrHome() }
 
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
         Column(Modifier.fillMaxSize()) {
@@ -429,18 +445,15 @@ fun AccountTabPage() {
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NextBackButton(onClick = { NextNav.select(0) })
+                NextBackButton(onClick = { goBackWebOrHome() })
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("账号", color = scheme.onSurface)
                     Text(currentUrl, color = scheme.onSurfaceVariant, maxLines = 1)
                 }
                 if (NextNav.bindFlowActive) {
-                    MochiButton(
-                        onClick = {
-                            NextNav.bindFlowActive = false
-                            AccountWebHost.target(AccountPage.ACCOUNT_URL)
-                        },
-                    ) { Text(context.getString(R.string.bind_web_done)) }
+                    MochiButton(onClick = { completeBindFlow() }) {
+                        Text(context.getString(R.string.bind_web_done))
+                    }
                     Spacer(Modifier.width(6.dp))
                 }
                 MochiSwitch(
@@ -461,6 +474,33 @@ fun AccountTabPage() {
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
         }
+    }
+    // 「我已完成」确认弹窗：与主线 showBindDoneDialog 一致（已完成 / 未完成并继续 / 忽略）
+    if (showBindDone) {
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { showBindDone = false },
+            title = context.getString(R.string.bind_done_question),
+            message = context.getString(R.string.bind_done_msg),
+            actions = persistentListOf(
+                MochiDialogAction(context.getString(R.string.bind_done_ignore), MochiDialogActionRole.Cancel) {
+                    showBindDone = false
+                },
+                MochiDialogAction(context.getString(R.string.bind_done_continue), MochiDialogActionRole.Default) {
+                    showBindDone = false
+                    val url = NextNav.bindFlowUrl.ifEmpty { AccountPage.DEVICES_URL }
+                    NextNav.bindFlowActive = true
+                    AccountWebHost.target(url)
+                    NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_done_no))
+                },
+                MochiDialogAction(context.getString(R.string.bind_done_yes_short), MochiDialogActionRole.Primary) {
+                    showBindDone = false
+                    NextLinkManager.prefs().isBindEntryHidden = true
+                    NextNav.bindFlowActive = false
+                    NextLinkManager.appendLocalLog(context.getString(R.string.bind_log_done_yes))
+                },
+            ),
+        )
     }
 }
 

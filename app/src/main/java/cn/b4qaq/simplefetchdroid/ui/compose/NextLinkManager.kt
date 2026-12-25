@@ -67,6 +67,18 @@ object NextLinkManager {
         val hasKey: Boolean,
     )
 
+    /** 自动重连倒计时提示（主页显示，与主页卡片状态互斥）。 */
+    data class ReconnectNotice(
+        val name: String,
+        val mac: String,
+        val secondsLeft: Int,
+        val attempt: Int,
+        val max: Int,
+    )
+
+    /** 当前正在桥接的快应用（按桥接成功先后，最新优先）。 */
+    data class BridgingApp(val mac: String, val pkg: String)
+
     private lateinit var appContext: Context
     private val main = Handler(Looper.getMainLooper())
 
@@ -87,6 +99,9 @@ object NextLinkManager {
         private set
     /** 快速绑定流程的互联消息接收者（mac, pkg, text）。 */
     var onBindMessage: ((String, String?, String?) -> Unit)? = null
+    /** 意外断开后自动重连倒计时提示（主页显示）。 */
+    var reconnectNotice by mutableStateOf<ReconnectNotice?>(null)
+        private set
 
     /** 快应用上线信号冷却去重（与主线 APP_ONLINE_COOLDOWN_MS 一致）。 */
     private const val APP_ONLINE_COOLDOWN_MS = 8000L
@@ -94,11 +109,20 @@ object NextLinkManager {
     private const val REBRIDGE_DELAY_MS = 1500L
 
     private val entries = LinkedHashMap<String, Entry>()
+    /** 意外断开后等待自动重连的条目：已从活动注册表移除，但重连调度仍需访问其认证密钥与传输方式。 */
+    private val pendingReconnect = HashMap<String, Entry>()
     private val found = LinkedHashMap<String, FoundDevice>()
+    private val bridgingApps = LinkedHashMap<String, BridgingApp>()
     private val logs = ArrayDeque<String>()
     private val lastConnectAt = HashMap<String, Long>()
     private var scannerRef: BleClient? = null
     private var scanAllDevices = false
+    private var reconnectTick: Runnable? = null
+    private var reconnectMac = ""
+    private var reconnectName = ""
+    private var reconnectDeadline = 0L
+    private var reconnectAttempt = 0
+    private var reconnectMax = 0
 
     fun init(context: Context) {
         if (::appContext.isInitialized) return
@@ -139,6 +163,34 @@ object NextLinkManager {
     }
 
     fun activeBridge(): SfBridge? = entryFor(activeMac)?.bridge
+
+    /** 活动设备当前正在桥接的应用（最新桥接的那个优先；无则不显示）。 */
+    fun activeBridgingApp(): BridgingApp? {
+        val mac = activeMac
+        if (mac.isEmpty()) return null
+        return synchronized(bridgingApps) {
+            var last: BridgingApp? = null
+            for (app in bridgingApps.values) if (app.mac == mac) last = app
+            last
+        }
+    }
+
+    /** 显示/隐藏桥接应用（按 mac|pkg 去重，重新连接会移到最新）。 */
+    private fun setBridgingApp(mac: String, pkg: String, on: Boolean) {
+        val key = "$mac|$pkg"
+        synchronized(bridgingApps) {
+            bridgingApps.remove(key)
+            if (on) bridgingApps[key] = BridgingApp(mac, pkg)
+        }
+        bump()
+    }
+
+    private fun clearBridgingApps(mac: String) {
+        synchronized(bridgingApps) {
+            val keys = bridgingApps.keys.filter { it.startsWith("$mac|") }
+            for (k in keys) bridgingApps.remove(k)
+        }
+    }
 
     fun hasOnline(): Boolean = synchronized(entries) {
         entries.values.any { it.session.isAuthed() || it.connecting }
@@ -181,11 +233,17 @@ object NextLinkManager {
                 val key = prefs().getAuthKey(mac)
                 val bonded = device.bondState == BluetoothDevice.BOND_BONDED
                 synchronized(found) {
-                    found.remove(mac)
-                    found[mac] = FoundDevice(device, nm, rssi, bonded, key.isNotEmpty())
-                    while (found.size > 60) {
-                        val first = found.keys.iterator()
-                        first.next(); first.remove()
+                    // 按首次搜索到的先后顺序保留插入顺序，不因后续广播刷新而重排
+                    if (!found.containsKey(mac)) {
+                        found[mac] = FoundDevice(device, nm, rssi, bonded, key.isNotEmpty())
+                        while (found.size > 60) {
+                            val first = found.keys.iterator()
+                            first.next(); first.remove()
+                        }
+                    } else {
+                        val old = found[mac]!!
+                        found[mac] = FoundDevice(device, nm, rssi, bonded, key.isNotEmpty())
+                        if (old.name != nm) bump()
                     }
                 }
                 bump()
@@ -235,6 +293,7 @@ object NextLinkManager {
     @JvmOverloads
     fun connect(device: BluetoothDevice, authKey: String, forceSpp: Boolean = false) {
         initCheck()
+        cancelReconnect(device.address)
         val mac = device.address
         var name = device.name
         if (name.isNullOrEmpty()) name = mac
@@ -296,6 +355,7 @@ object NextLinkManager {
     }
 
     private fun shutdownEntry(e: Entry) {
+        clearBridgingApps(e.mac)
         e.batteryQueryGen++
         e.batteryQueryBusy = false
         e.bridge.shutdown()
@@ -311,7 +371,10 @@ object NextLinkManager {
      * 同步清理注册表、统计与活动别名，避免仅依赖蓝牙断开回调导致界面仍显示「已连接」。
      */
     fun disconnect(mac: String, userInitiated: Boolean) {
-        val e = entryFor(mac) ?: return
+        val e = entryFor(mac)
+        clearBridgingApps(mac)
+        if (userInitiated) cancelReconnect(mac)
+        if (e == null) return
         if (userInitiated) e.userDisconnecting = true
         e.autoReconnectActive = false
         e.reconnectGen++
@@ -350,6 +413,7 @@ object NextLinkManager {
         override fun onStateChanged(s: DeviceSession.State) {
             val e = entryFor(mac) ?: return
             if (s == DeviceSession.State.AUTHED) {
+                cancelReconnect(mac)
                 e.connecting = false
                 e.autoReconnectArmed = true
                 e.autoReconnectActive = false
@@ -409,6 +473,9 @@ object NextLinkManager {
             if (status == SfBridge.Status.CONNECTED && pkg != null) {
                 e?.autoBridgePkgs?.add(pkg)
                 saveRecentApp(pkg, e?.apps?.get(pkg)?.appName)
+                setBridgingApp(mac, pkg, true)
+            } else if (pkg != null && (status == SfBridge.Status.DISCONNECTED || status == SfBridge.Status.FAILED)) {
+                setBridgingApp(mac, pkg, false)
             }
             if (EclipseClient.PKG == pkg && status != null) EclipseClient.onBridgeStatus(mac, status)
             if (EternalClient.PKG == pkg && status != null) {
@@ -531,6 +598,7 @@ object NextLinkManager {
     private fun onDisconnectedFor(mac: String) {
         val e = entryFor(mac) ?: return
         val p = prefs()
+        clearBridgingApps(mac)
         e.connecting = false
         e.batteryQueryGen++
         e.batteryQueryBusy = false
@@ -561,10 +629,13 @@ object NextLinkManager {
         } else if (armed && p.isAutoReconnectEnabled()) {
             e.autoReconnectActive = true
             e.reconnectGen++
+            synchronized(pendingReconnect) { pendingReconnect[mac] = e }
+            startReconnectNotice(mac, e.name, p.getReconnectDelaySeconds(), 1, p.getReconnectMax())
             scheduleAutoReconnect(mac, e.reconnectGen)
         } else {
             e.autoReconnectArmed = false
             e.autoReconnectActive = false
+            if (mac == reconnectMac) clearReconnectNotice()
         }
 
         // 统计入历史
@@ -591,24 +662,65 @@ object NextLinkManager {
         val max = p.getReconnectMax()
         val delayMs = p.getReconnectDelaySeconds() * 1000L
         main.postDelayed({
-            val e = entryFor(mac) ?: return@postDelayed
-            if (gen != e.reconnectGen) return@postDelayed
+            val e = entryFor(mac) ?: synchronized(pendingReconnect) { pendingReconnect[mac] }
+            if (e == null || gen != e.reconnectGen) return@postDelayed
             if (e.autoReconnectTries >= max) {
                 e.autoReconnectActive = false
                 e.autoReconnectArmed = false
+                cancelReconnect(mac)
                 log("自动重连已达上限（$max 次），停止尝试: $mac")
                 bump()
                 return@postDelayed
             }
-            if (e.session.isAuthed()) { e.autoReconnectActive = false; return@postDelayed }
+            if (e.session.isAuthed()) { e.autoReconnectActive = false; cancelReconnect(mac); return@postDelayed }
             val k = p.getAuthKey(mac)
-            if (k.isEmpty()) { e.autoReconnectActive = false; return@postDelayed }
+            if (k.isEmpty()) { e.autoReconnectActive = false; cancelReconnect(mac); return@postDelayed }
             e.autoReconnectTries++
             log("自动重连第 " + e.autoReconnectTries + "/$max 次: $mac")
+            startReconnectNotice(mac, e.name, p.getReconnectDelaySeconds(), e.autoReconnectTries + 1, max)
             val dev = getRemoteDevice(mac)
             if (dev != null) connect(dev, k, "spp" == e.transportKind)
             bump()
         }, delayMs)
+    }
+
+    /** 主页展示「连接因未知原因而断开，将在 X 秒后尝试第 Y 次重连」，每秒刷新倒计时。 */
+    private fun startReconnectNotice(mac: String, name: String, delaySec: Int, attempt: Int, max: Int) {
+        clearReconnectNotice()
+        reconnectMac = mac
+        reconnectName = name
+        reconnectAttempt = attempt
+        reconnectMax = max
+        reconnectDeadline = System.currentTimeMillis() + delaySec * 1000L
+        reconnectNotice = ReconnectNotice(name, mac, delaySec.coerceAtLeast(0), attempt, max)
+        val tick = object : Runnable {
+            override fun run() {
+                if (reconnectMac != mac) return
+                val left = ((reconnectDeadline - System.currentTimeMillis() + 999) / 1000)
+                    .toInt().coerceAtLeast(0)
+                reconnectNotice = ReconnectNotice(reconnectName, mac, left, reconnectAttempt, reconnectMax)
+                main.postDelayed(this, 1000)
+            }
+        }
+        reconnectTick = tick
+        main.postDelayed(tick, 1000)
+        bump()
+    }
+
+    private fun clearReconnectNotice() {
+        reconnectTick?.let { main.removeCallbacks(it) }
+        reconnectTick = null
+        reconnectMac = ""
+        reconnectNotice = null
+        bump()
+    }
+
+    /** 取消某台设备的待重连调度（用户主动断开、重连成功或重建连接时调用）。 */
+    private fun cancelReconnect(mac: String) {
+        synchronized(pendingReconnect) {
+            pendingReconnect.remove(mac)?.reconnectGen = Int.MAX_VALUE
+        }
+        if (mac == reconnectMac) clearReconnectNotice()
     }
 
     // ==================== 电量查询（与设备信息页一致：加密 PB System.GetDeviceStatus） ====================

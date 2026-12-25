@@ -20,12 +20,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cn.b4qaq.simplefetchdroid.R
 import cn.b4qaq.simplefetchdroid.service.KeepAliveService
 import cn.b4qaq.simplefetchdroid.store.Prefs
@@ -83,10 +85,7 @@ fun SettingsNextPage() {
     var reconnectDelay by remember { mutableStateOf(p.reconnectDelaySeconds) }
     var reconnectMax by remember { mutableStateOf(p.reconnectMax) }
     var sendDelay by remember { mutableStateOf(p.installSendDelayMs) }
-    var devUnlocked by remember { mutableStateOf(p.isDeveloperModeUnlocked) }
-    var devEnabled by remember { mutableStateOf(p.isDeveloperModeEnabled) }
     var scheme by remember { mutableStateOf(NextTheme.schemeMode(context)) }
-    var rev by remember { mutableStateOf(0) }
 
     fun toast(s: String) = Toast.makeText(context, s, Toast.LENGTH_SHORT).show()
 
@@ -191,23 +190,15 @@ fun SettingsNextPage() {
                 }
             }
         }
-        if (devUnlocked) {
-            toggleRow(
-                key = "dev", title = "开发者模式",
-                subtitle = "显示文件投送 / WS 上屏等高级功能",
-                checked = devEnabled,
-                onChange = { devEnabled = it; p.isDeveloperModeEnabled = it },
-            )
-        } else {
-            valueRow(
-                key = "dev_unlock", title = "开发者模式",
-                value = "未解锁",
-                onClick = {
-                    devUnlocked = true
-                    p.isDeveloperModeUnlocked = true
-                    toast("开发者模式已解锁")
-                },
-            )
+        mochiListSection(key = "bind") {
+            row("bind") {
+                MochiListRow(
+                    title = context.getString(R.string.set_bind_entry_title),
+                    subtitle = context.getString(R.string.set_bind_entry_desc),
+                    chevron = true,
+                    onClick = { NextNav.bindDialogRequest++ },
+                )
+            }
         }
         mochiListSection(key = "about") {
             row("stats") { MochiListRow(title = "历史统计", value = statsText) }
@@ -217,8 +208,148 @@ fun SettingsNextPage() {
                     toast("本次会话统计将随下次断开重新累计")
                 })
             }
+            row("about_page") {
+                MochiListRow(
+                    title = "关于",
+                    subtitle = "开源项目 / 作者 / 开发者模式",
+                    chevron = true,
+                    onClick = { NextNav.push(cn.b4qaq.simplefetchdroid.ui.compose.Screen.About) },
+                )
+            }
         }
         item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
+    }
+}
+
+// ==================== 关于页（设置底部进入，含开源项目、作者署名与开发者模式） ====================
+
+private const val NEXT_APP_REPO = "https://github.com/xizoia/SimpleFetch-Android-app-SimpleFetchDroid-Next"
+
+/** 所有使用的开源项目：{名称, 说明, 网址}（与主线 SettingsPage.PROJECTS 一致）。 */
+private val OPEN_SOURCE_PROJECTS = arrayOf(
+    arrayOf("SimpleFetch（B4QAQ）", "小米手环/手表互联协议，本应用桥接逻辑来源",
+        "https://github.com/B4QAQ/SimpleFetch-AstroBoxV2-Plugins"),
+    arrayOf("AstroBox V2", "SimpleFetch 原 Rust 宿主，本应用移植来源", ""),
+    arrayOf("Gadgetbridge", "V2 帧协议（SppPacketV2）参考实现",
+        "https://github.com/Freeyourgadget/Gadgetbridge"),
+    arrayOf("Android Open Source Project", "Android 平台基础（AOSP）",
+        "https://source.android.com"),
+    arrayOf("AuthKey 提取器", "提取器由该站点提供",
+        "https://ikun-cxkpro.top/miwear-auth/"),
+    arrayOf("Mochi Compose", "本应用界面组件库（iOS 风格动效与毛玻璃）",
+        "https://github.com/feice11/mochi-compose"),
+    arrayOf("SimpleFetchDroid", "本应用主线实现（SF Next 功能对齐来源）",
+        "https://github.com/xizoia/SimpleFetch-Android-app-SimpleFetchDroid"),
+)
+
+@Composable
+fun AboutPage() {
+    val context = LocalContext.current
+    val p = NextLinkManager.prefs()
+    var devUnlocked by remember { mutableStateOf(p.isDeveloperModeUnlocked) }
+    var devEnabled by remember { mutableStateOf(p.isDeveloperModeEnabled) }
+    var tapCount by remember { mutableIntStateOf(0) }
+    var lastTap by remember { mutableLongStateOf(0L) }
+    var tapsRemaining by remember { mutableIntStateOf(0) }
+
+    fun openUrl(url: String) {
+        try {
+            context.startActivity(android.content.Intent(
+                android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)
+            ))
+        } catch (_: Exception) { }
+    }
+
+    MochiLazyLargeTitleScaffold(
+        title = "关于",
+        listState = NextNav.listStateFor("about"),
+        navigationIcon = { NextBackButton { NextNav.pop() } },
+    ) {
+        mochiListSection(key = "app") {
+            row("version") {
+                MochiListRow(
+                    title = context.getString(R.string.about_title),
+                    value = "v${cn.b4qaq.simplefetchdroid.BuildConfig.VERSION_NAME}" +
+                        " (${cn.b4qaq.simplefetchdroid.BuildConfig.VERSION_CODE})",
+                )
+            }
+            row("author") {
+                // 与主线一致：连续点击作者署名 7 次（2 秒内）解锁开发者模式
+                MochiListRow(
+                    title = context.getString(R.string.about_developer),
+                    subtitle = if (tapsRemaining > 0) "再点击 $tapsRemaining 次解锁开发者模式" else null,
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        tapCount = if (now - lastTap > 2000L) 1 else tapCount + 1
+                        lastTap = now
+                        if (!p.isDeveloperModeUnlocked) {
+                            tapsRemaining = 7 - tapCount
+                            if (tapCount >= 7) {
+                                tapCount = 0
+                                tapsRemaining = 0
+                                devUnlocked = true
+                                p.isDeveloperModeUnlocked = true
+                                Toast.makeText(context, R.string.dev_mode_unlocked, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                )
+            }
+            row("repo") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    MochiButton(onClick = { openUrl(NEXT_APP_REPO) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(context.getString(R.string.about_open_source))
+                    }
+                }
+            }
+        }
+        if (devUnlocked) {
+            mochiListSection(key = "dev") {
+                row("dev_mode") {
+                    MochiListRow(
+                        title = "开发者模式",
+                        subtitle = "显示文件投送 / WS 上屏等高级功能",
+                        trailing = {
+                            MochiSwitch(checked = devEnabled, onCheckedChange = {
+                                devEnabled = it; p.isDeveloperModeEnabled = it
+                            })
+                        },
+                    )
+                }
+            }
+        }
+        mochiListSection(key = "projects") {
+            row("projects_label") {
+                Text(
+                    context.getString(R.string.about_projects),
+                    color = NextNav.themeController?.currentColorScheme()?.onSurfaceVariant
+                        ?: androidx.compose.ui.graphics.Color(0xFF9AA0A6),
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            for ((name, desc, url) in OPEN_SOURCE_PROJECTS) {
+                row("proj_$name") {
+                    MochiListRow(
+                        title = name,
+                        subtitle = if (url.isEmpty()) desc else "$desc\n$url",
+                        chevron = url.isNotEmpty(),
+                        onClick = { if (url.isNotEmpty()) openUrl(url) },
+                    )
+                }
+            }
+        }
+        mochiListSection(key = "desc") {
+            row("desc") {
+                Text(
+                    context.getString(R.string.about_desc),
+                    color = NextNav.themeController?.currentColorScheme()?.onSurfaceVariant
+                        ?: androidx.compose.ui.graphics.Color(0xFF9AA0A6),
+                    style = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
     }
 }
 
@@ -315,6 +446,43 @@ fun NotificationSyncPage() {
             onChange = { showSystem = it; p.isNotificationShowSystemApps = it },
         )
         mochiListSection(key = "apps") {
+            row("search") {
+                MochiTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    placeholder = "搜索应用",
+                )
+            }
+            row("select_all") {
+                MochiListRow(
+                    title = context.getString(R.string.notif_select_all),
+                    subtitle = "按当前显示的系统应用开关与搜索条件全选",
+                    onClick = {
+                        val set = allowed()
+                        var n = 0
+                        for ((pkg, label) in pkgList) {
+                            if (!showSystem && isSystemApp(context, pkg)) continue
+                            if (filter.isNotEmpty() && !label.contains(filter, true) && !pkg.contains(filter, true)) continue
+                            set.add(pkg)
+                            n++
+                        }
+                        p.notificationApps = set
+                        allowedRev++
+                        Toast.makeText(context, context.getString(R.string.notif_select_all_done, n), Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+            row("remove_all") {
+                MochiListRow(
+                    title = context.getString(R.string.notif_remove_all),
+                    onClick = {
+                        p.notificationApps = emptySet()
+                        allowedRev++
+                        Toast.makeText(context, R.string.notif_remove_all_done, Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
             for ((pkg, label) in pkgList) {
                 if (!showSystem && isSystemApp(context, pkg)) continue
                 if (filter.isNotEmpty() && !label.contains(filter, true) && !pkg.contains(filter, true)) continue

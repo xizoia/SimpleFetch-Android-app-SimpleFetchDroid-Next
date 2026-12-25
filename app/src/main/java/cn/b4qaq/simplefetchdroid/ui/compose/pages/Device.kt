@@ -14,10 +14,16 @@ import cn.b4qaq.simplefetchdroid.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,9 +63,17 @@ import ui.feice.mochi.theme.darkColorScheme
 @Composable
 fun DevicesPage(activity: NextMainActivity) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val rev = NextLinkManager.rev
     val scheme = NextNav.themeController?.currentColorScheme()
         ?: darkColorScheme(Color(0xFF3D7DFE))
+
+    fun hideIme() {
+        try {
+            val imm = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        } catch (_: Exception) { }
+    }
 
     var selectedMac by remember { mutableStateOf("") }
     var keyInput by remember { mutableStateOf("") }
@@ -229,10 +244,9 @@ fun DevicesPage(activity: NextMainActivity) {
             }
         }
 
-        // 附近广播设备（与主线一致：默认仅显示 Xiaomi / REDMI 或已保存 AuthKey 的设备；有 Key 的优先靠前）
+        // 附近广播设备：按搜索到设备的先后顺序显示（不按信号强度 /是否有 Key 排序）
         mochiListSection(key = "nearby") {
-            val foundSorted = found.sortedByDescending { it.hasKey }
-            for (f in foundSorted) {
+            for (f in found) {
                 if (keyMacs.contains(f.device.address)) continue
                 if (!scanAll && !f.hasKey &&
                     !f.name.lowercase().contains("xiaomi") &&
@@ -257,20 +271,22 @@ fun DevicesPage(activity: NextMainActivity) {
         val keyValid = keyInput.trim().replace(Regex("0[xX]"), "").matches(Regex("[0-9a-fA-F]{32}"))
         MochiDialog(
             visible = true,
-            onDismissRequest = { selectedMac = "" },
+            onDismissRequest = { hideIme(); selectedMac = "" },
             title = "输入 AuthKey",
             message = "目标设备：$nm",
             actions = persistentListOf(
                 MochiDialogAction(context.getString(R.string.cancel), MochiDialogActionRole.Cancel) {
-                    selectedMac = ""
+                    hideIme(); selectedMac = ""
                 },
                 MochiDialogAction("获取 AuthKey（教程）", MochiDialogActionRole.Default) {
+                    hideIme()
                     NextNav.pendingAuthKeyMac = selectedMac
                     NextNav.pendingAuthKeyName = nm
                     selectedMac = ""
                     NextNav.push(Screen.Web("https://www.yuque.com/xiaozhou-xf0uy/gx8p5n/aatqlffcr3top6x0?#", "AuthKey 教程"))
                 },
                 MochiDialogAction("保存并连接", MochiDialogActionRole.Primary, enabled = keyValid) {
+                    hideIme()
                     val key = keyInput.trim().replace(Regex("0[xX]"), "")
                     p.saveAuthKey(selectedMac, key)
                     val dev = NextLinkManager.getRemoteDevice(selectedMac)
@@ -294,13 +310,14 @@ fun DevicesPage(activity: NextMainActivity) {
         val macValid = macInput.trim().matches(Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"))
         MochiDialog(
             visible = true,
-            onDismissRequest = { showManualMac = false },
+            onDismissRequest = { hideIme(); showManualMac = false },
             title = "手动输入 MAC",
             actions = persistentListOf(
                 MochiDialogAction(context.getString(R.string.cancel), MochiDialogActionRole.Cancel) {
-                    showManualMac = false
+                    hideIme(); showManualMac = false
                 },
                 MochiDialogAction("连接", MochiDialogActionRole.Primary, enabled = macValid) {
+                    hideIme()
                     val mac = macInput.trim()
                     val dev = NextLinkManager.getRemoteDevice(mac)
                     if (dev == null) {
@@ -516,72 +533,86 @@ fun WebShellPage(title: String, url: String) {
         }
     }
 
-    MochiLazyLargeTitleScaffold(
-        title = title,
-        listState = NextNav.listStateFor("webshell"),
-        navigationIcon = { NextBackButton { NextNav.pop() } },
-    ) {
-        mochiListSection(key = "web") {
-            row("content") {
-                AndroidView(
-                    factory = {
-                        WebView(it).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.allowFileAccess = true
-                            settings.allowContentAccess = true
-                            // 允许 file:// 提取器页读取外部存储选中的文件
-                            settings.allowFileAccessFromFileURLs = true
-                            settings.allowUniversalAccessFromFileURLs = true
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            webViewClient = WebViewClient()
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onShowFileChooser(
-                                    wv: WebView,
-                                    callback: ValueCallback<Array<Uri>>,
-                                    params: WebChromeClient.FileChooserParams,
-                                ): Boolean {
-                                    filePicker?.onReceiveValue(null)
-                                    filePicker = callback
-                                    if (onLocalExtractor) {
-                                        // 提取器页：转内置文件选择器，直接定位到 /Download/wearablelog
-                                        val fp = android.content.Intent(
-                                            context,
-                                            cn.b4qaq.simplefetchdroid.ui.FilePickerActivity::class.java,
-                                        )
-                                        fp.putExtra(
-                                            cn.b4qaq.simplefetchdroid.ui.FilePickerActivity.EXTRA_ROOT,
-                                            WEARABLELOG_DIR,
-                                        )
-                                        builtinPick.launch(fp)
-                                    } else {
-                                        systemPick.launch("*/*")
-                                    }
-                                    return true
-                                }
-                            }
-                            loadUrl(current)
-                        }.also { webRef = it }
-                    },
-                    update = { if (it.url != current) it.loadUrl(current) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    // 与主线 WebActivity 一致：AuthKey 教程 / 提取器全屏显示，操作按钮固定在底部
+    val scheme = NextNav.themeController?.currentColorScheme()
+        ?: darkColorScheme(Color(0xFF3D7DFE))
+    val bottomInset = with(LocalDensity.current) { WindowInsets.systemBars.getBottom(this).toDp() }
+    Box(Modifier.fillMaxSize().background(scheme.surface)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                NextBackButton { NextNav.pop() }
+                ui.feice.mochi.basic.Text(
+                    title,
+                    color = scheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp),
                 )
             }
+            AndroidView(
+                factory = {
+                    WebView(it).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.allowFileAccess = true
+                        settings.allowContentAccess = true
+                        // 允许 file:// 提取器页读取外部存储选中的文件
+                        settings.allowFileAccessFromFileURLs = true
+                        settings.allowUniversalAccessFromFileURLs = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        webViewClient = WebViewClient()
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onShowFileChooser(
+                                wv: WebView,
+                                callback: ValueCallback<Array<Uri>>,
+                                params: WebChromeClient.FileChooserParams,
+                            ): Boolean {
+                                filePicker?.onReceiveValue(null)
+                                filePicker = callback
+                                if (onLocalExtractor) {
+                                    // 提取器页：转内置文件选择器，直接定位到 /Download/wearablelog
+                                    val fp = android.content.Intent(
+                                        context,
+                                        cn.b4qaq.simplefetchdroid.ui.FilePickerActivity::class.java,
+                                    )
+                                    fp.putExtra(
+                                        cn.b4qaq.simplefetchdroid.ui.FilePickerActivity.EXTRA_ROOT,
+                                        WEARABLELOG_DIR,
+                                    )
+                                    builtinPick.launch(fp)
+                                } else {
+                                    systemPick.launch("*/*")
+                                }
+                                return true
+                            }
+                        }
+                        loadUrl(current)
+                    }.also { webRef = it }
+                },
+                update = { if (it.url != current) it.loadUrl(current) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
             if (isAuthKeyTutorial) {
-                row("tools") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        if (!onLocalExtractor) {
-                            MochiButton(onClick = { openLocalExtractor() }) {
-                                ui.feice.mochi.basic.Text(context.getString(R.string.web_done_button))
-                            }
-                        } else {
-                            MochiButton(
-                                onClick = { readClipboardKeyAndReturn() },
-                                enabled = doneReadEnabled,
-                            ) {
-                                ui.feice.mochi.basic.Text(context.getString(R.string.web_done_read_button))
-                            }
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(bottom = bottomInset),
+                ) {
+                    if (!onLocalExtractor) {
+                        MochiButton(onClick = { openLocalExtractor() }, modifier = Modifier.fillMaxWidth()) {
+                            ui.feice.mochi.basic.Text(context.getString(R.string.web_done_button))
+                        }
+                    } else {
+                        MochiButton(
+                            onClick = { readClipboardKeyAndReturn() },
+                            enabled = doneReadEnabled,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ui.feice.mochi.basic.Text(context.getString(R.string.web_done_read_button))
                         }
                     }
                 }

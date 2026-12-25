@@ -598,6 +598,12 @@
     <string name="bind_ready_title">准备快速绑定</string>
     <string name="bind_ready_msg">请桥接一款接入了MingChengAPI的应用以准备获取设备信息</string>
     <string name="bind_ready_ok">已准备，开始</string>
+    <string name="bind_skip">跳过</string>
+    <string name="bind_done_question">是否已完成账号绑定？</string>
+    <string name="bind_done_continue">未完成并继续</string>
+    <string name="bind_done_yes_short">已完成</string>
+    <string name="notif_remove_all">移除所有应用</string>
+    <string name="notif_remove_all_done">已移除所有应用</string>
     <string name="bind_got_it">知道了</string>
     <string name="bind_block_no_device">尚未连接设备，请先连接设备并桥接一款接入了 MingChengAPI 的快应用，再点击「已准备，开始」。</string>
     <string name="bind_block_no_app">未检测到已桥接的快应用，请先在设备上桥接一款接入了 MingChengAPI 的应用，再点击「已准备，开始」。</string>

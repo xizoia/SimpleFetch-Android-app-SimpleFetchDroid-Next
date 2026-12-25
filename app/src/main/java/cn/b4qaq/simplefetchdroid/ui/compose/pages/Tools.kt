@@ -58,7 +58,6 @@ import ui.feice.mochi.basic.MochiLogView
 import ui.feice.mochi.basic.MochiLogViewColors
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.list.MochiListDisclosure
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
@@ -607,8 +606,6 @@ fun AppBridgePage() {
     val rev = NextLinkManager.rev
     var query by remember { mutableStateOf("") }
     var pendingPkg by remember { mutableStateOf("") }
-    var expandedPkg by remember { mutableStateOf("") }
-    var resultText by remember { mutableStateOf("") }
     val entry = NextLinkManager.entryFor(NextLinkManager.activeMac)
     val bridge = NextLinkManager.activeBridge()
     val apps: List<Wear.AppItem> = remember(rev) {
@@ -620,16 +617,11 @@ fun AppBridgePage() {
         q.isEmpty() || (it.appName ?: "").lowercase().contains(q) || (it.packageName ?: "").lowercase().contains(q)
     }
 
-    // 握手结束（成功/失败/超时）后结束按钮内转圈，并在展开内容左侧呈现结果
+    // 握手结束（成功/失败/超时）后结束按钮内转圈
     LaunchedEffect(rev, pendingPkg) {
         if (pendingPkg.isEmpty()) return@LaunchedEffect
         val st = bridge?.getStatus(pendingPkg)
         if (st == SfBridge.Status.CONNECTED || st == SfBridge.Status.FAILED || st == SfBridge.Status.DISCONNECTED) {
-            resultText = when (st) {
-                SfBridge.Status.CONNECTED -> "连接成功"
-                SfBridge.Status.FAILED -> "连接失败"
-                else -> "未连接"
-            }
             pendingPkg = ""
         }
     }
@@ -669,51 +661,35 @@ fun AppBridgePage() {
                         else -> "未连接"
                     }
                     row("app_$pkg") {
-                        MochiListDisclosure(
+                        // 与老版本一致：连接按钮直接显示在快应用名称右侧，不再折叠展开；按钮内加载态保留
+                        MochiListRow(
                             title = if (a.appName.isNullOrEmpty()) pkg else a.appName,
-                            subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + pkg,
-                            value = statusLabel,
-                            expanded = expandedPkg == pkg,
-                            onExpandedChange = { open -> expandedPkg = if (open) pkg else "" },
-                            content = {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        if (spinning) "正在连接…" else if (expandedPkg == pkg && resultText.isNotEmpty()) resultText else statusLabel,
-                                        color = NextNav.themeController?.currentColorScheme()?.onSurfaceVariant
-                                            ?: Color(0xFF9AA0A6),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    MochiDownloadButton(
-                                        state = when {
-                                            spinning -> MochiDownloadState.Waiting
-                                            status == SfBridge.Status.CONNECTED -> MochiDownloadState.Done
-                                            else -> MochiDownloadState.Idle
-                                        },
-                                        label = context.getString(R.string.connect),
-                                        doneLabel = context.getString(R.string.disconnect),
-                                        onClick = {
-                                            if (NextLinkManager.activeBridge() == null) return@MochiDownloadButton
-                                            val mac = NextLinkManager.activeMac
-                                            when (status) {
-                                                SfBridge.Status.CONNECTED -> {
-                                                    NextLinkManager.disconnectApp(mac, pkg)
-                                                    resultText = "已断开"
-                                                }
-                                                SfBridge.Status.HANDSHAKING -> { }
-                                                else -> {
-                                                    expandedPkg = pkg
-                                                    resultText = ""
-                                                    pendingPkg = pkg
-                                                    NextLinkManager.entryFor(mac)?.autoBridgePkgs?.add(pkg)
-                                                    NextLinkManager.connectApp(mac, pkg)
-                                                }
+                            subtitle = context.getString(R.string.app_meta_line, a.versionCode) + " · " + pkg + " · " + statusLabel,
+                            trailing = {
+                                MochiDownloadButton(
+                                    state = when {
+                                        spinning -> MochiDownloadState.Waiting
+                                        status == SfBridge.Status.CONNECTED -> MochiDownloadState.Done
+                                        else -> MochiDownloadState.Idle
+                                    },
+                                    label = context.getString(R.string.connect),
+                                    doneLabel = context.getString(R.string.disconnect),
+                                    onClick = {
+                                        if (NextLinkManager.activeBridge() == null) return@MochiDownloadButton
+                                        val mac = NextLinkManager.activeMac
+                                        when (status) {
+                                            SfBridge.Status.CONNECTED -> {
+                                                NextLinkManager.disconnectApp(mac, pkg)
                                             }
-                                        },
-                                    )
-                                }
+                                            SfBridge.Status.HANDSHAKING -> { }
+                                            else -> {
+                                                pendingPkg = pkg
+                                                NextLinkManager.entryFor(mac)?.autoBridgePkgs?.add(pkg)
+                                                NextLinkManager.connectApp(mac, pkg)
+                                            }
+                                        }
+                                    },
+                                )
                             },
                         )
                     }
@@ -895,74 +871,118 @@ fun ManagePage() {
 @Composable
 fun LogsPage() {
     val context = LocalContext.current
-    val logRev = NextLinkManager.logRev
-    var showFile by remember { mutableStateOf(false) }
-    var readResult by remember { mutableStateOf("") }
+    var logKind by remember { mutableIntStateOf(0) } // 0=手环日志 1=闪退日志 2=本应用日志
+    var logText by remember { mutableStateOf("") }
+    var lastSavedUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
-    fun readAsync(crash: Boolean) {
-        readResult = "读取中…"
+    fun loadBand() {
+        logKind = 0
+        logText = try { cn.b4qaq.simplefetchdroid.util.BandLogger.read(context) } catch (_: Exception) { "" }
+    }
+
+    LaunchedEffect(Unit) { loadBand() }
+
+    /** 读取结果直接替换原有的手环日志栏，不再新增独立日志窗。 */
+    fun readAsync(kind: Int) {
+        logText = "读取中…"
         pool.execute {
-            val text = if (crash) readCrashLogsText(context) else readAppLogsText(context)
+            val text = when (kind) {
+                1 -> readCrashLogsText(context)
+                2 -> readAppLogsText(context)
+                else -> try { cn.b4qaq.simplefetchdroid.util.BandLogger.read(context) } catch (_: Exception) { "" }
+            }
             Handler(Looper.getMainLooper()).post {
-                readResult = text
-                toast(context, context.getString(
-                    if (crash) R.string.log_ready_crash else R.string.log_ready_app
+                logKind = kind
+                logText = text
+                if (kind != 0) toast(context, context.getString(
+                    if (kind == 1) R.string.log_ready_crash else R.string.log_ready_app
                 ))
             }
         }
     }
 
+    /** 与主线 LogsActivity.saveLogs 一致：保存到「下载」目录（MediaStore，无需存储权限）。 */
+    fun saveLogs(): android.net.Uri? {
+        val text = logText
+        if (text.isEmpty()) { toast(context, context.getString(R.string.log_empty)); return null }
+        val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val name = "SimpleFetchDroid_log_$ts.txt"
+        val uri: android.net.Uri? = if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            }
+            try {
+                context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            } catch (_: Exception) { null }
+        } else {
+            val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists()) dir.mkdirs()
+            val f = java.io.File(dir, name)
+            try { android.net.Uri.fromFile(f) } catch (_: Exception) { null }
+        }
+        if (uri == null) { toast(context, "保存失败：无法创建文件"); return null }
+        return try {
+            context.contentResolver.openOutputStream(uri)?.use { os ->
+                os.write(text.toByteArray(Charsets.UTF_8))
+            }
+            lastSavedUri = uri
+            toast(context, context.getString(R.string.log_saved, name))
+            uri
+        } catch (e: Exception) {
+            toast(context, context.getString(R.string.log_read_fail, e.message ?: ""))
+            null
+        }
+    }
+
+    fun shareLogs() {
+        val uri = lastSavedUri ?: saveLogs() ?: return
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { context.startActivity(android.content.Intent.createChooser(share, context.getString(R.string.log_share_title))) }
+        catch (e: Exception) { toast(context, context.getString(R.string.log_read_fail, e.message ?: "")) }
+    }
+
     MochiLazyLargeTitleScaffold(title = "设备日志", listState = NextNav.listStateFor("logs"), navigationIcon = { NextBackIcon() }) {
         mochiListSection(key = "read") {
             row("read_crash") {
-                MochiListRow(title = "读取闪退日志", chevron = true, onClick = { readAsync(true) })
+                MochiListRow(title = context.getString(R.string.log_read_crash), trailing = { Text(if (logKind == 1) "✓" else "") }, onClick = { readAsync(1) })
             }
             row("read_app") {
-                MochiListRow(title = "读取本应用日志", chevron = true, onClick = { readAsync(false) })
+                MochiListRow(title = context.getString(R.string.log_read_app), trailing = { Text(if (logKind == 2) "✓" else "") }, onClick = { readAsync(2) })
+            }
+            row("read_band") {
+                MochiListRow(title = context.getString(R.string.log_read_band), trailing = { Text(if (logKind == 0) "✓" else "") }, onClick = { loadBand() })
             }
         }
-        if (readResult.isNotEmpty()) {
-            mochiListSection(key = "result") {
-                row("result_content") {
-                    MochiLogView(
-                        lines = readResult.lines().takeLast(600).map { it.ifEmpty { " " } }.toImmutableList(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        followTail = false,
-                    )
-                }
-            }
-        }
-        mochiListSection(key = "live") {
-            row("live") {
-                val lines = NextLinkManager.logsSnapshot()
+        // 仅保留一个日志栏：读取闪退/应用日志时直接替换掉手环日志内容
+        mochiListSection(key = "log") {
+            row("content") {
                 MochiLogView(
-                    lines = (if (lines.isEmpty()) listOf("暂无日志") else lines.takeLast(200)).toImmutableList(),
+                    lines = (if (logText.isEmpty()) listOf(context.getString(R.string.log_band_empty))
+                            else logText.lines().takeLast(600).map { it.ifEmpty { " " } }).toImmutableList(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    followTail = true,
+                    followTail = logKind == 0,
                 )
             }
         }
-        mochiListSection(key = "file") {
-            row("load") {
-                MochiListRow(
-                    title = if (showFile) "隐藏日志文件内容" else "加载日志文件内容",
-                    onClick = { showFile = !showFile },
-                )
+        mochiListSection(key = "actions") {
+            row("share") {
+                MochiListRow(title = context.getString(R.string.log_share), chevron = true, onClick = { shareLogs() })
             }
-            if (showFile) {
-                row("content") {
-                    val content = cn.b4qaq.simplefetchdroid.util.BandLogger.read(context)
-                    MochiLogView(
-                        lines = content.lines().takeLast(300).map { it.ifEmpty { " " } }.toImmutableList(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        followTail = true,
-                    )
-                }
+            row("save") {
+                MochiListRow(title = context.getString(R.string.log_save), chevron = true, onClick = { saveLogs() })
             }
             row("clear") {
-                MochiListRow(title = "清空全部日志", onClick = {
+                MochiListRow(title = context.getString(R.string.log_clear_all), onClick = {
                     cn.b4qaq.simplefetchdroid.util.BandLogger.clear(context)
                     cn.b4qaq.simplefetchdroid.util.CrashReporter.clearAll(context)
+                    lastSavedUri = null
+                    loadBand()
                     toast(context, "已清空")
                 })
             }

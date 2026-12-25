@@ -47,8 +47,10 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.runtime.CompositionLocalProvider
 import cn.b4qaq.simplefetchdroid.BuildConfig
 import cn.b4qaq.simplefetchdroid.sf.SfBridge
+import cn.b4qaq.simplefetchdroid.ui.compose.pages.AboutPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountTabPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.AccountWebHost
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.BindDialog
@@ -67,6 +69,9 @@ import cn.b4qaq.simplefetchdroid.ui.compose.pages.WebShellPage
 import cn.b4qaq.simplefetchdroid.ui.compose.pages.WsBridgePage
 import ui.feice.mochi.anim.MochiSprings
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.basic.MochiTabBar
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.basic.Text
@@ -74,6 +79,8 @@ import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.navigation.MochiLazyLargeTitleScaffold
 import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
@@ -96,6 +103,7 @@ sealed interface Screen {
     data object WsBridge : Screen
     data object NotifSync : Screen
     data object Logs : Screen
+    data object About : Screen
     data class Web(val url: String, val title: String) : Screen
 }
 
@@ -116,6 +124,12 @@ object NextNav {
     var accountTargetUrl by mutableStateOf("")
     /** 一键绑定 / 前往用户中心绑定流程中，账号页顶栏显示「我已完成」。 */
     var bindFlowActive by mutableStateOf(false)
+    /** 绑定流程当前加载的目标网页，供「我已完成」后选择「未完成并继续」时恢复。 */
+    var bindFlowUrl by mutableStateOf("")
+    /** 账号页是否曾被打开过（决定一键绑定是否直接留在常驻账号 WebView）。 */
+    var accountOpened by mutableStateOf(false)
+    /** 设置页触发快速绑定弹窗的递增令牌。 */
+    var bindDialogRequest by mutableIntStateOf(0)
     /** AuthKey 提取器回传的剪贴板 AuthKey 与目标设备（与主线 pendingAuthKeyDevice 一致）。 */
     var pendingAuthKey by mutableStateOf("")
     var pendingAuthKeyMac by mutableStateOf("")
@@ -169,6 +183,8 @@ object NextNav {
         navOp = 0
         accountTargetUrl = ""
         bindFlowActive = false
+        bindFlowUrl = ""
+        bindDialogRequest = 0
         pendingAuthKey = ""
         pendingAuthKeyMac = ""
         pendingAuthKeyName = ""
@@ -288,12 +304,17 @@ private fun AppRoot() {
         )
     }
 
+    // 底部毛玻璃采样源：录制页面底部条带供 MochiTabBar 模糊折射
+    val tabBackdrop = rememberMochiBackdrop(scheme.surface)
+
     // 整屏底色与主题同步，切页淡入淡出时不会露出白色窗口背景
     Box(Modifier.fillMaxSize().background(scheme.surface)) {
-        // 底栏背后保持透明：内容延伸至屏幕底部，由各根页面底部留白避开胶囊，
-        // 不再用 padding 截断出一条纯黑遮挡带
+        // 底栏背后保持透明：内容延伸至屏幕底部，由各根页面底部留白避开胶囊。
+        // 背景录制源与毛玻璃底栏保持兄弟节点，避免玻璃采样自身。
         Box(
-            Modifier.fillMaxSize().padding(bottom = if (showBottomBar) 0.dp else bottomInset),
+            Modifier.fillMaxSize()
+                .mochiBackdropSource(tabBackdrop)
+                .padding(bottom = if (showBottomBar) 0.dp else bottomInset),
         ) {
             // Material 3 水平共享轴：旧页向首端 36.dp 退让淡出，新页带实色背景自尾端 +36.dp 同步滑入
             AnimatedContent(
@@ -325,12 +346,20 @@ private fun AppRoot() {
                     Screen.WsBridge -> WsBridgePage()
                     Screen.NotifSync -> NotificationSyncPage()
                     Screen.Logs -> LogsPage()
+                    Screen.About -> AboutPage()
                     is Screen.Web -> WebShellPage(target.title, target.url)
                 }
                 }
             }
         }
+        // 快速绑定弹窗由主页与设置页共用，避免重复实例
+        val bindReq = NextNav.bindDialogRequest
+        var bindShownReq by remember { mutableIntStateOf(0) }
+        if (bindReq > 0 && bindShownReq != bindReq) {
+            BindDialog { bindShownReq = bindReq }
+        }
         if (showBottomBar) {
+            CompositionLocalProvider(LocalMochiBackdrop provides tabBackdrop) {
             MochiTabBar(
                 selectedIndex = tab,
                 onSelect = { NextNav.select(it) },
@@ -338,8 +367,9 @@ private fun AppRoot() {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp),
-                // 深色模式使用纯色融球胶囊，避免玻璃采样在深色内容上出现白边/白条
-                material = null,
+                // 毛玻璃（Frosted）底栏，采样页面底部条带而非纯色融球
+                material = MochiGlass(MochiGlassStyle.Frosted),
+                backdrop = tabBackdrop,
                 onReselect = { idx ->
                     val key = when (idx) {
                         0 -> "home"
@@ -354,6 +384,7 @@ private fun AppRoot() {
                     }
                 },
             )
+            }
         }
     }
 }
@@ -415,8 +446,11 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
     val name = NextLinkManager.activeName()
     val lastMac = p.lastDeviceMac
     val lastName = p.lastDeviceName
-    var showBind by remember { mutableStateOf(false) }
-    val bridge = NextLinkManager.activeBridge()
+    val reconnectNotice = NextLinkManager.reconnectNotice
+    val bridging = remember(rev) { NextLinkManager.activeBridgingApp() }
+    val bridgingName = bridging?.let {
+        NextLinkManager.entryFor(it.mac)?.apps?.get(it.pkg)?.appName?.ifEmpty { it.pkg } ?: it.pkg
+    } ?: ""
     // statsForServices: [count, totalRequests, okRequests, failedRequests]
     val stats = try { NextLinkManager.statsForServices() } catch (_: Exception) { longArrayOf(0, 0, 0, 0) }
     val battery = entry?.batteryValue ?: -1
@@ -449,6 +483,16 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                         stats.getOrElse(1) { 0L }, stats.getOrElse(2) { 0L }, stats.getOrElse(3) { 0L }
                     ),
                 )
+            }
+            // 意外断开且已开启自动重连时，在主页显示倒计时与尝试次数
+            if (reconnectNotice != null && !authed && !connecting) {
+                row("reconnect_notice") {
+                    MochiWideValueRow(
+                        title = "连接因未知原因而断开，将在 ${reconnectNotice.secondsLeft} 秒后尝试第 ${reconnectNotice.attempt} 次重连",
+                        value = "",
+                        subtitle = "自动重连上限 ${reconnectNotice.max} 次 · ${reconnectNotice.name}",
+                    )
+                }
             }
         }
 
@@ -516,6 +560,12 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
                         value = if (name.isNotEmpty()) name else (entry?.name ?: "—"),
                     )
                 }
+                // 正在桥接的应用（最新优先；无则不显示）
+                if (bridgingName.isNotEmpty()) {
+                    row("info_bridging") {
+                        MochiWideValueRow(title = "正在桥接应用", value = bridgingName)
+                    }
+                }
                 row("info_transport") {
                     MochiListRow(title = "传输方式", value = entry?.transportKind ?: "—")
                 }
@@ -540,15 +590,17 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
             }
         }
 
-        // 绑定账号卡片（进入「账号」Tab）
-        mochiListSection(key = "bind") {
-            row("bind") {
-                MochiListRow(
-                    title = "快速绑定到 MingChengAPI 账号",
-                    subtitle = "读取设备信息与 APIKEY，结果可逐项复制",
-                    chevron = true,
-                    onClick = { showBind = true },
-                )
+        // 绑定账号卡片（跳过或确认已完成绑定后从主页移除，设置页仍可再次进入）
+        if (!p.isBindEntryHidden) {
+            mochiListSection(key = "bind") {
+                row("bind") {
+                    MochiListRow(
+                        title = "快速绑定到 MingChengAPI 账号",
+                        subtitle = "读取设备信息与 APIKEY，结果可逐项复制",
+                        chevron = true,
+                        onClick = { NextNav.bindDialogRequest++ },
+                    )
+                }
             }
         }
 
@@ -659,5 +711,4 @@ private fun HomeScreen(activity: NextMainActivity, rev: Int, logRev: Int) {
         // 透明底部留白：最后一项可滚到胶囊上方，不生成空白卡片，内容可透过底栏背后
         item(key = "bottom_pad") { Spacer(Modifier.height(96.dp + bottomInset)) }
     }
-    if (showBind) BindDialog { showBind = false }
 }
