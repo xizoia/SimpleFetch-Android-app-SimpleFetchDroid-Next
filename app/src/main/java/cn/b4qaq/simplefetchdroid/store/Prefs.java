@@ -276,15 +276,6 @@ public final class Prefs {
         return sp.getBoolean("bind_allow_keyboard", false);
     }
 
-    /** 预测性返回跟手预览开关，默认开启。 */
-    public void setPredictiveBackEnabled(boolean on) {
-        sp.edit().putBoolean("predictive_back", on).apply();
-    }
-
-    public boolean isPredictiveBackEnabled() {
-        return sp.getBoolean("predictive_back", true);
-    }
-
     // ============ Eternal 天气同步器设置 ============
 
     /** 记住上一次同步设置（城市 + 天数）：下次点开始同步时沿用上次的选择。 */

@@ -81,7 +81,6 @@ fun SettingsNextPage() {
     var reconnectDelayText by remember { mutableStateOf(p.reconnectDelaySeconds.toString()) }
     var reconnectMaxText by remember { mutableStateOf(p.reconnectMax.toString()) }
     var autoBridge by remember { mutableStateOf(p.isAutoBridgeRecentEnabled) }
-    var predictiveBack by remember { mutableStateOf(p.isPredictiveBackEnabled) }
     var sendDelayText by remember { mutableStateOf(p.installSendDelayMs.toString()) }
     var reconnectDelay by remember { mutableStateOf(p.reconnectDelaySeconds) }
     var reconnectMax by remember { mutableStateOf(p.reconnectMax) }
@@ -174,16 +173,6 @@ fun SettingsNextPage() {
             subtitle = "快应用上线后自动重新握手",
             checked = autoBridge,
             onChange = { autoBridge = it; p.isAutoBridgeRecentEnabled = it },
-        )
-        toggleRow(
-            key = "predictive_back", title = "预测性返回",
-            subtitle = "返回手势跟手预览上一页（关闭后返回立即退页）",
-            checked = predictiveBack,
-            onChange = {
-                predictiveBack = it
-                p.isPredictiveBackEnabled = it
-                NextNav.predictiveBackEnabled = it
-            },
         )
         mochiListSection(key = "senddelay") {
             row("senddelay") {
